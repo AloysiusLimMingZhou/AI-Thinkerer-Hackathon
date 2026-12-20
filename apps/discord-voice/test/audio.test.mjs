@@ -61,3 +61,17 @@ test('a long pause still produces separate clips',async()=>{
  assert.equal(clips.length,2);assert.notEqual(clips[0].event_id,clips[1].event_id);
  capture.close();
 });
+test('held clips count toward the eight-speaker capture cap',async()=>{
+ const clips=[],streams=new Map(); const receiver={subscribe(id){const s=new PassThrough({objectMode:true});streams.set(id,s);return s;}};
+ const capture=new AudioCapture({emit:e=>clips.push(e),clock:()=>100000,decode:()=>Buffer.alloc(4800*4),normalize:async p=>Buffer.alloc(44+p.length),mergeMs:60000});
+ const call={session_id:'s',generation:'g',self_id:'bot'},member=id=>({id,displayName:id,user:{bot:false}});
+ for(let i=0;i<8;i++){capture.subscribe(receiver,member('p'+i),call);const s=streams.get('p'+i);s.write(Buffer.from([1]));s.end();await once(s,'end');}
+ assert.equal(capture.held.size,8);
+ for(let i=8;i<16;i++)capture.subscribe(receiver,member('p'+i),call);
+ // Each newcomer flushes the oldest held clip rather than growing past the cap.
+ assert.ok(capture.streams.size+capture.held.size<=8);
+ assert.equal(clips.filter(e=>e.type==='audio_gap').length,0);
+ await capture.drain();
+ assert.equal(clips.filter(e=>e.type==='utterance').length,8);
+ capture.close();
+});

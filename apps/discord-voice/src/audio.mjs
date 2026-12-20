@@ -35,7 +35,13 @@ export class AudioCapture{
  subscribe(receiver,member,call){
   const id=member?.id;if(this.closed||!id||member.user?.bot||id===call.self_id||this.streams.has(id))return;
   const held=this.held.get(id);
-  if(!held&&this.streams.size>=8){this.gap(call,id,this.clock(),'capture_overflow');return;}
+  // Held clips keep their PCM buffers, so they count toward the eight-speaker cap.
+  // A resumed held clip only moves back to streams; a newcomer flushes the oldest held clip.
+  if(!held&&this.streams.size+this.held.size>=8){
+   const oldest=this.held.entries().next().value;
+   if(!oldest){this.gap(call,id,this.clock(),'capture_overflow');return;}
+   clearTimeout(oldest[1].timer);this.held.delete(oldest[0]);oldest[1].flush();
+  }
   const stream=receiver.subscribe(id,{end:{behavior:this.endBehavior,duration:700}});
   const decoder=this.decode?null:new OpusScript(RATE,CHANNELS,OpusScript.Application.AUDIO);
   let state;
