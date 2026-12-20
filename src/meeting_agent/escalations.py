@@ -68,10 +68,17 @@ class EscalationService:
         if (u.speaker=='Unknown participant' and not u.participant_id) or not u.is_final:
             return None
         text=' '.join(u.text.casefold().replace('’',"'").split())
-        negative=bool(re.search(r"\b(?:no rush|don't contact|do not contact|not a priority)\b|^(?:no|nah)\b|\b(?:not|isn't|isnt|don't|dont|do not|doesn't)\b(?:\W+\w+){0,6}\W+urgent\b",text))
+        # Explicit wording ("urgent", "no rush") is a reply on its own. A bare yes/no
+        # only counts when it is short, so ordinary talk that happens to start with
+        # "yeah" or "no" is not mistaken for an answer to "Is this urgent?".
+        explicit_negative=bool(re.search(r"\b(?:no rush|don't contact|do not contact|not a priority)\b|\b(?:not|isn't|isnt|don't|dont|do not|doesn't)\b(?:\W+\w+){0,6}\W+urgent\b",text))
+        brief=len(re.findall(r"[\w']+",text))<=4
+        negative=explicit_negative or (brief and bool(re.match(r"(?:no|nah|nope)\b",text)))
         uncertain=bool(re.search(r"\?|\b(?:maybe|whether|wonder|if|perhaps|unsure)\b|^(?:is|are|was|would|could|should)\b",text))
-        positive=not uncertain and bool(re.search(r'\burgent\b|^(?:yes|yep|yeah)\b',text))
+        explicit_positive=bool(re.search(r'\burgent\b',text))
+        positive=not uncertain and (explicit_positive or (brief and bool(re.match(r'(?:yes|yep|yeah)\b',text))))
         if not negative and not positive: return None
+        explicit=explicit_negative or explicit_positive
         session=self.repository.get_session(sid)
         addressed=bool(re.search(r'(?<!\w)'+re.escape(session.agent_name.casefold())+r'(?!\w)',text))
         candidates=[]
@@ -79,6 +86,8 @@ class EscalationService:
         questions=self.questions(sid)
         for question in questions:
             if question['state'] not in {'awaiting_urgency','urgency_expired','escalation_queued','awaiting_owner','delivery_failed'}: continue
+            # Older questions only react to explicit urgency wording, never a generic yes/no.
+            if question['state']!='awaiting_urgency' and not explicit: continue
             same=self._same_speaker(question,u)
             overlap=len(terms & question_terms(question['question']))
             if same or (addressed and overlap): candidates.append((overlap,question))

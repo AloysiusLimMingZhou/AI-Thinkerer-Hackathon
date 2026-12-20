@@ -6,6 +6,8 @@ from .meeting_models import MeetingUtterance
 from .budget import BudgetExceeded
 from .transcription import audio_duration
 
+MIN_SPEECH_SECONDS=0.4
+
 class DiscordAudio:
     def __init__(self,transcriber,meeting,attendance):
         self.transcriber,self.meeting,self.attendance=transcriber,meeting,attendance
@@ -39,7 +41,11 @@ class DiscordAudio:
             async with self.semaphore:
                 self.waiting_tasks.discard(asyncio.current_task());started=True
                 if not self.valid(e):return
-                wav=decode_media(e.wav_base64,MAX_WAV);audio_duration(wav)
+                wav=decode_media(e.wav_base64,MAX_WAV)
+                if audio_duration(wav)<MIN_SPEECH_SECONDS:
+                    # Coughs, clicks and breaths are too short to be speech; transcribing
+                    # them invites invented text such as "Thank you." and costs money.
+                    self.attendance.store.execute("UPDATE discord_audio_inputs SET state='skipped' WHERE id=?",(id,));return
                 self.attendance.store.execute("UPDATE discord_audio_inputs SET state='processing' WHERE id=?",(id,))
                 text=await self.transcriber.transcribe(wav,session_id=e.session_id,event_id=e.event_id)
                 del wav

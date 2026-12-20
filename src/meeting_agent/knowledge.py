@@ -116,6 +116,15 @@ def chunk_segments(source_id, source, title, filename, segments):
     return chunks
 
 
+def word_root(word):
+    """Crude suffix folding so 'deadlines'/'deadline' and 'testing'/'test' match."""
+    for suffix in ('ings','ing','ers','ies','ied','es','ed','er','s'):
+        if word.endswith(suffix) and len(word)-len(suffix)>=3:
+            word=word[:-len(suffix)]+('y' if suffix in ('ies','ied') else '')
+            break
+    return word[:-1] if word.endswith('e') and len(word)>3 else word
+
+
 class KnowledgeService:
     def __init__(self, repository):
         self.repository = repository
@@ -178,12 +187,12 @@ class KnowledgeService:
     def search(self, session_id, query, limit=8):
         self.sync_legacy(session_id)
         stop = {'what','when','where','which','who','why','how','does','that','this','with','the','and','our','you','alloy','aloy','about','please','tell','have','your','from','can','are','was','will','its'}
-        terms = {t for t in re.findall(r'\w+', query.casefold()) if len(t)>2 and t not in stop}
+        terms = {word_root(t) for t in re.findall(r'\w+', query.casefold()) if len(t)>2 and t not in stop}
         with self.repository._connect() as db:
             rows = db.execute('SELECT c.*,s.source,s.title,s.filename FROM knowledge_chunks c JOIN knowledge_sources s ON s.id=c.source_id WHERE s.session_id=?', (session_id,)).fetchall()
         scored = []
         for row in rows:
-            words = set(re.findall(r'\w+', (row['title']+' '+row['text']).casefold()))
+            words = {word_root(w) for w in re.findall(r'\w+', (row['title']+' '+row['text']).casefold())}
             score = len(terms & words)
             if score:
                 scored.append((score, KnowledgeChunk(**dict(row))))

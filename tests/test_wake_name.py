@@ -47,3 +47,14 @@ def test_custom_name_and_manual_override_still_work():
     assert should_answer(
         "When is launch?", agent_name="Alloy", owner_name="Aloy", force_answer=True
     )[0]
+
+
+@pytest.mark.parametrize("text", ["A loy, what's the budget?", "Aloi, when is launch?", "Hey Alloi what's next", "Aloe, what's the plan?"])
+def test_common_alloy_mistranscriptions_wake_bot(text):
+    assert should_answer(text, agent_name="Alloy", owner_name="Sam")[0]
+
+
+def test_mistranscribed_name_small_talk_is_social():
+    from meeting_agent.meeting_service import social_request
+    assert social_request("Aloy, how's it going?", "Alloy")
+    assert social_request("A loy, thanks", "Alloy")

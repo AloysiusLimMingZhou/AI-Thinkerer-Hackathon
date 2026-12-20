@@ -34,3 +34,30 @@ test('decoder failure degrades receive and bots have no stream',async()=>{
  stream.write(Buffer.from([1]));await capture.drain();
  assert.equal(events[0].type,'audio_gap');assert.equal(capture.healthy,false);capture.close();
 });
+test('a short pause does not split one question into two clips',async()=>{
+ const clips=[],streams=[]; const receiver={subscribe(){const s=new PassThrough({objectMode:true});streams.push(s);return s;}};
+ const capture=new AudioCapture({emit:e=>clips.push(e),clock:()=>100000,decode:()=>Buffer.alloc(4800*4),normalize:async p=>Buffer.alloc(44+p.length),mergeMs:200});
+ const member={id:'human',displayName:'Jamie',user:{bot:false}},call={session_id:'s',generation:'g',self_id:'bot'};
+ capture.subscribe(receiver,member,call);
+ streams[0].write(Buffer.from([1]));streams[0].end();await once(streams[0],'end');
+ capture.subscribe(receiver,member,call);
+ streams[1].write(Buffer.from([1]));streams[1].end();await once(streams[1],'end');
+ await capture.drain();
+ assert.equal(clips.length,1);
+ // two 0.1 s parts plus a 0.25 s join silence
+ assert.equal(Buffer.from(clips[0].wav_base64,'base64').length,44+(4800*4*2+12000*4));
+ capture.close();
+});
+test('a long pause still produces separate clips',async()=>{
+ const clips=[],streams=[]; const receiver={subscribe(){const s=new PassThrough({objectMode:true});streams.push(s);return s;}};
+ const capture=new AudioCapture({emit:e=>clips.push(e),decode:()=>Buffer.alloc(4800*4),normalize:async p=>Buffer.alloc(44+p.length),mergeMs:20});
+ const member={id:'human',displayName:'Jamie',user:{bot:false}},call={session_id:'s',generation:'g',self_id:'bot'};
+ capture.subscribe(receiver,member,call);
+ streams[0].write(Buffer.from([1]));streams[0].end();await once(streams[0],'end');
+ await new Promise(r=>setTimeout(r,80));
+ capture.subscribe(receiver,member,call);
+ streams[1].write(Buffer.from([1]));streams[1].end();await once(streams[1],'end');
+ await capture.drain();
+ assert.equal(clips.length,2);assert.notEqual(clips[0].event_id,clips[1].event_id);
+ capture.close();
+});

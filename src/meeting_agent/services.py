@@ -10,7 +10,7 @@ from typing import Protocol
 from openai import AsyncOpenAI
 
 from .config import Settings
-from .meeting_models import BrainAnswer
+from .meeting_models import BrainAnswer, UNKNOWN_ANSWER
 from .knowledge import KnowledgeChunk
 from .models import Citation, ContextNoteView, SessionView, TranscriptEntry
 
@@ -36,6 +36,18 @@ class Voice(Protocol):
     async def generate(self, text: str) -> bytes: ...
 
 
+def wake_pattern(agent_name: str) -> str:
+    """Regex for the delegate's name, including known transcriptions of "Alloy".
+
+    Speech-to-text writes the spoken name Alloy as Aloy, A loy, Aloi, Alloi or Aloe.
+    Only these fixed spellings are accepted, never arbitrary fuzzy matching.
+    """
+    wake_name = " ".join(agent_name.lower().split())
+    if wake_name == "alloy":
+        return "(?:alloy|aloy|a loy|alloi|aloi|aloe)"
+    return re.escape(wake_name)
+
+
 def should_answer(
     text: str, *, agent_name: str, owner_name: str, force_answer: bool = False
 ) -> tuple[bool, str]:
@@ -45,13 +57,7 @@ def should_answer(
     normalized = " ".join(text.lower().split())
     # Only the configured delegate name wakes it; generic role labels do not.
     wake_name = " ".join(agent_name.lower().split())
-    # Recall sometimes spells the spoken name Alloy as Aloy. Accept that one
-    # known homophone only at a direct-address position, never arbitrary fuzzing.
-    name = (
-        "(?:alloy|aloy)"
-        if wake_name == "alloy" and owner_name.casefold() == "aloy"
-        else re.escape(wake_name)
-    )
+    name = wake_pattern(agent_name)
     if not wake_name or not re.search(r"(?<!\w)" + name + r"(?!\w)", normalized):
         return False, "wake name not detected"
     prefix = re.match(
@@ -75,6 +81,16 @@ def should_answer(
     if not remainder and re.fullmatch(name, normalized.strip(" .,!?")):
         return False, "addressed, but no response was requested"
     return True, "directly addressed delegate"
+
+
+# A follow-up without the wake name must look like a question or a correction.
+FOLLOW_UP = re.compile(
+    r"\?\W*$"
+    r"|^(?:(?:and|so|ok|okay|also|but|then|right|well)[\s,]+)*"
+    r"(?:what|when|where|who|whom|whose|why|how|which|can|could|would|will|is|are|"
+    r"was|were|do|does|did|should|shall|may|tell|explain|give|any)\b"
+    r"|\b(?:by the way|actually|i mean|correction|that's wrong|not quite)\b"
+)
 
 
 def conversation_gate(
@@ -105,13 +121,19 @@ def conversation_gate(
         owner_name=session.owner_name,
     )
     bare_wake = prior_reason == "addressed, but no response was requested" and gap <= 6
-    recent_reply = bool(qa_log) and (
-        0
+    recent_reply = (
+        bool(qa_log)
+        and 0
         <= (
             current.spoken_at - datetime.fromisoformat(str(qa_log[-1]["created_at"]))
         ).total_seconds()
         <= 25
         and str(qa_log[-1]["question"]).endswith(previous.text)
+        # After "Is this urgent?" only a yes/no is expected; that is handled earlier.
+        and str(qa_log[-1].get("answer", "")) != UNKNOWN_ANSWER
+        # Keep the floor only for speech that is plausibly still aimed at the
+        # delegate, not chatter such as "thanks" or "yeah, Friday works".
+        and bool(FOLLOW_UP.search(" ".join(text.casefold().replace("’", "'").split())))
     )
     # Don't carry the floor into speech clearly addressed to another participant.
     other_address = re.match(r"^(?:hey|hi|hello)\s+(\w+)", text.casefold())

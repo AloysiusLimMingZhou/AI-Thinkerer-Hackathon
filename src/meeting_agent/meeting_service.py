@@ -8,14 +8,26 @@ from datetime import UTC, datetime
 
 from .meeting_models import BrainAnswer, UNKNOWN_ANSWER
 from .models import AgentDecision, Citation, UtteranceCreate
-from .services import conversation_gate
+from .services import conversation_gate, wake_pattern
 from .budget import PaidCallContext, paid_call_context
 
 
+_GREETING=r'(?:hi|hey|hello|good (?:morning|afternoon|evening))(?: there)?'
+_SMALL_TALK=(r'(?:how are you(?: doing)?|how s it going|how is it going|how are things|what s up|whats up)(?: today)?'
+    r'|thanks|thank you|cheers|who are you|what is your name|what s your name|can you hear me|are you there'
+    r'|nice to meet you|good to meet you|got it|okay|ok|alright|all right')
+_SOCIAL=re.compile(rf'(?:{_GREETING})?\s*(?:{_SMALL_TALK})?')
+
+
 def social_request(text,name):
-    text=re.sub(r'(?<!\w)'+re.escape(name)+r'(?!\w)','',text,flags=re.I)
+    text=re.sub(r'(?<!\w)'+wake_pattern(name)+r'(?!\w)','',' '.join(text.split()),flags=re.I)
     text=' '.join(re.sub(r'[^\w\s]',' ',text).lower().split())
-    return bool(re.fullmatch(r'(?:hi|hey|hello|thanks|thank you|hi how are you|how are you|who are you|what is your name|got it|okay|ok)',text))
+    return bool(text) and bool(_SOCIAL.fullmatch(text))
+
+
+def _comparable(text):
+    text=text.casefold().translate(str.maketrans({'\u2018':"'",'\u2019':"'",'\u201c':'"','\u201d':'"','\u2013':'-','\u2014':'-'}))
+    return ' '.join(text.split()).strip(' .,;:!?"\'')
 
 
 def grounded_result(result,chunks,allow_social=False):
@@ -28,7 +40,10 @@ def grounded_result(result,chunks,allow_social=False):
     if result.kind=='supported' and result.text.strip() and result.evidence:
         for evidence in result.evidence:
             chunk=by_id.get(evidence.chunk_id)
-            if not chunk or not evidence.quote.strip() or evidence.quote not in chunk.text:
+            # Compare case-, spacing- and quote-mark-insensitively: a model copying
+            # "Launch Friday." as "launch  friday" is still quoting the briefing.
+            quote=_comparable(evidence.quote)
+            if not chunk or not quote or quote not in _comparable(chunk.text):
                 return UNKNOWN_ANSWER,[],'defer'
             citations.append(Citation(id=chunk.id,source=chunk.source,title=chunk.title,
                 filename=chunk.filename,locator=chunk.locator,quote=evidence.quote))

@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from meeting_agent.meeting_models import UNKNOWN_ANSWER
 from meeting_agent.config import Settings
 from meeting_agent.models import (
     ContextNoteView,
@@ -170,3 +171,26 @@ def test_false_action_promises_are_blocked(answer):
 )
 def test_normal_speech_is_not_rewritten(answer):
     assert enforce_action_boundary(answer, "Aloy") == answer
+
+
+@pytest.mark.parametrize(
+    "text,answer,expected",
+    [
+        ("Thanks", "Friday.", False),
+        ("Thank you.", "Friday.", False),
+        ("Yeah I think Friday works for everyone", "Friday.", False),
+        ("And what about the venue", "Friday.", True),
+        ("Actually it moved to Monday", "Friday.", True),
+        ("What about the budget?", UNKNOWN_ANSWER, False),
+    ],
+)
+def test_follow_up_window_ignores_chatter_and_urgency_prompts(text, answer, expected):
+    now = datetime.now(UTC)
+    question = "Alloy, when is launch?"
+    transcript = [
+        TranscriptEntry(id="1", speaker="Jamie", text=question, is_final=True, spoken_at=now),
+        TranscriptEntry(id="2", speaker="Jamie", text=text, is_final=True, spoken_at=now + timedelta(seconds=8)),
+    ]
+    qa = [{"question": question, "answer": answer, "created_at": (now + timedelta(seconds=2)).isoformat()}]
+    approved, _ = conversation_gate(text, speaker="Jamie", session=meeting(), transcript=transcript, qa_log=qa)
+    assert approved is expected
