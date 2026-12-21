@@ -123,6 +123,15 @@ export interface DiscordAttendance {
 export interface DiscordAttendanceStatus {
  attendance: DiscordAttendance | null; worker_health: VoiceHealth; missing: string[]; voice_attendance_available: boolean;
 }
+export interface MeetBridgeAttendance {
+ state: string; error: string | null; started_at: string; ended_at: string | null; introduction: string;
+ health: Record<string, boolean>; muted: boolean;
+}
+/** The free bot that joins Google Meet from the owner's own computer. */
+export interface MeetBridgeStatus {
+ configured: boolean; missing: string[]; meeting_url: string | null; guest: boolean;
+ attendance: MeetBridgeAttendance | null; busy_with: string | null;
+}
 export interface BudgetStatus {
  month: string; timezone: string; reset_at: string; soft_limit_micro_usd: number; hard_limit_micro_usd: number;
  settled_micro_usd: number; held_micro_usd: number; available_micro_usd: number;

@@ -508,14 +508,15 @@ def test_split_wake_phrase_followup(tmp_path, same_speaker):
     first["data"]["data"]["words"][0]["text"] = "Alloy"
     signed(client, first, "wake-chunk")
     asyncio.run(service.run_once())
-    assert not service.store.all("SELECT id FROM recall_audio")
+    # The name alone gets "Hey, Alloy's here."
+    assert len(service.store.all("SELECT id FROM recall_audio")) == 1
     followup = transcript()
     followup["data"]["data"]["words"][0]["text"] = "When is the demo launch?"
     if not same_speaker:
         followup["data"]["data"]["participant"]["name"] = "Someone else"
     signed(client, followup, "question-chunk")
     asyncio.run(service.run_once())
-    assert bool(service.store.all("SELECT id FROM recall_audio")) is same_speaker
+    assert len(service.store.all("SELECT id FROM recall_audio")) == (2 if same_speaker else 1)
 
 
 @pytest.mark.parametrize("same_speaker", [True, False])

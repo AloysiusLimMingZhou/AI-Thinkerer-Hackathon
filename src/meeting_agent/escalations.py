@@ -8,6 +8,7 @@ from uuid import uuid4
 from .escalation_store import EscalationStore
 from .models import AgentDecision
 from .budget import BudgetExceeded
+from .services import wake_pattern
 
 
 @dataclass
@@ -25,6 +26,50 @@ class DeliveryError(Exception):
 def question_terms(text):
     stop={'alloy','aloy','what','when','where','which','who','why','how','the','and','our','your','this','that','there','could','would','please','tell','about','does','have','know','urgent','yes','its'}
     return {t for t in re.findall(r'\w+',text.casefold()) if len(t)>2 and t not in stop}
+
+
+def owner_pattern(owner_name):
+    """The owner by name: Aloy, Aloysius, or the configured owner name."""
+    # Alloy sounds like Aloy, and the delegate is never asked to tell itself.
+    names={'aloysius','aloy','alloy','a loy','alloi','aloi','aloe','the owner',*(re.escape(part) for part in owner_name.casefold().split() if len(part)>2)}
+    full=' '.join(owner_name.casefold().split())
+    if full:names.add(re.escape(full))
+    return '(?:'+'|'.join(sorted(names,key=len,reverse=True))+')'
+
+
+_NOTE_LEAD=r"(?:(?:maybe|so|and|also|just|okay|ok)[\s,]+)*(?:(?:could|can|would|will)\s+you\s+|you\s+(?:can|could)\s+)?(?:please[\s,]+)?"
+_NOTE_FILLER=re.compile(r"^(?:(?:and|so|also|maybe|please|hey|hi|okay|ok|uh|um|alright|all right|then)\b[\s,]*)+|[\s,]*\bplease$",re.I)
+
+
+def note_request(text,agent_name,owner_name):
+    """What to note from "take note of ..." or "let Aloy know that ...", else None.
+
+    The empty string means "take note of that": the caller notes what was just
+    said. "Let Aloy know about it" and "ask Aloy if ..." are questions for the
+    owner, handled by handle_relay, not notes.
+    """
+    norm=' '.join(text.replace('\u2019',"'").split())
+    wake=r'(?<!\w)'+wake_pattern(agent_name)+r'(?!\w)'
+    if not re.search(wake,norm,re.I):return None
+    # The bot's own reply heard back through someone's microphone.
+    if re.search(r"\bi(?:'ll| will) take note\b",norm,re.I):return None
+    owner=owner_pattern(owner_name)
+    forms=[(False,_NOTE_LEAD+r"(?:take|make)\s+(?:a\s+)?note(?:\s+of(?:\s+(?:that|this|it)\b)?)?(?:\s+down)?(?:\s+that\b)?"),
+        (False,_NOTE_LEAD+r"(?:note|jot)\s+(?:that|this|it)\s+down"),
+        (False,r"please\s+note(?:\s+that\b)?"),
+        (True,_NOTE_LEAD+r"(?:let\s+"+owner+r"\s+know|tell\s+"+owner+r"|inform\s+"+owner+r"|notify\s+"+owner+r")\b(?:\s+that\b)?")]
+    for to_owner,form in forms:
+        match=re.search(r'(?<!\w)'+form,norm,re.I)
+        if not match:continue
+        after=norm[match.end():]
+        if to_owner and not match.group(0).lower().endswith('that'):
+            if re.match(r"[\s,.?]*(?:about\s+)?(?:it|that|this|the question)?[\s.?!]*$",after,re.I):return None
+            if re.match(r"[\s,]*(?:about\s+(?:it|that|this|the question)\b|if\b|whether\b)",after,re.I):return None
+        content=re.sub(wake,' ',norm[:match.start()]+' '+after,flags=re.I)
+        content=' '.join(content.split()).strip(' ,.;:!?')
+        content=_NOTE_FILLER.sub('',content).strip(' ,.;:!?')
+        return content
+    return None
 
 
 class EscalationService:
@@ -65,12 +110,21 @@ class EscalationService:
         self.store.execute("UPDATE unanswered_questions SET state='urgency_expired',error='Prompt playback failed' WHERE session_id=? AND prompt_key=? AND state='awaiting_urgency'",(sid,key))
 
     def handle_confirmation(self,sid,u):
-        if (u.speaker=='Unknown participant' and not u.participant_id) or not u.is_final:
+        """A yes/no to "Is this urgent?"; the delegate's name is not needed.
+
+        An unidentified speaker can only answer the one pending prompt, never
+        an older or ambiguous question.
+        """
+        if not u.is_final:
             return None
-        text=' '.join(u.text.casefold().replace('’',"'").split())
+        unidentified=u.speaker=='Unknown participant' and not u.participant_id
+        text=' '.join(u.text.casefold().replace('\u2019',"'").split())
+        # A subsequent "could you notify ...?" does not make the preceding
+        # declarative urgency statement uncertain.
         negative=bool(re.search(r"\b(?:no rush|don't contact|do not contact|not a priority)\b|^(?:no|nah)\b|\b(?:not|isn't|isnt|don't|dont|do not|doesn't)\b(?:\W+\w+){0,6}\W+urgent\b",text))
-        uncertain=bool(re.search(r"\?|\b(?:maybe|whether|wonder|if|perhaps|unsure)\b|^(?:is|are|was|would|could|should)\b",text))
-        positive=not uncertain and bool(re.search(r'\burgent\b|^(?:yes|yep|yeah)\b',text))
+        statement=re.split(r'(?<=[.!])\s+',text,maxsplit=1)[0]
+        uncertain=bool(re.search(r"\?|\b(?:maybe|whether|wonder|if|perhaps|unsure)\b|^(?:is|are|was|would|could|should)\b",statement))
+        positive=not uncertain and bool(re.search(r'\burgent\b|^(?:yes|yep|yeah)\b',statement))
         if not negative and not positive: return None
         session=self.repository.get_session(sid)
         addressed=bool(re.search(r'(?<!\w)'+re.escape(session.agent_name.casefold())+r'(?!\w)',text))
@@ -79,7 +133,8 @@ class EscalationService:
         questions=self.questions(sid)
         for question in questions:
             if question['state'] not in {'awaiting_urgency','urgency_expired','escalation_queued','awaiting_owner','delivery_failed'}: continue
-            same=self._same_speaker(question,u)
+            if unidentified and question['state']!='awaiting_urgency': continue
+            same=unidentified or self._same_speaker(question,u)
             overlap=len(terms & question_terms(question['question']))
             if same or (addressed and overlap): candidates.append((overlap,question))
         if not candidates: return None
@@ -102,10 +157,13 @@ class EscalationService:
             self.store.execute("UPDATE unanswered_questions SET state='not_urgent' WHERE id=?",(question['id'],))
             self._event(self.store.one('SELECT * FROM unanswered_questions WHERE id=?',(question['id'],)))
             return AgentDecision(action='answer',reason='not urgent',answer="Okay, I've kept the question in the meeting notes.")
+        return AgentDecision(action='answer',reason='urgent confirmation',answer=self._escalate(question,session))
+
+    def _escalate(self,question,session):
         with self.repository._connect() as db:
             db.execute('BEGIN IMMEDIATE')
             db.execute("INSERT OR IGNORE INTO escalation_outbox(id,question_id,state) VALUES(?,?,'queued')",(question['id'],question['id']))
-            db.execute("UPDATE unanswered_questions SET state='escalation_queued' WHERE id=? AND state='awaiting_urgency'",(question['id'],))
+            db.execute("UPDATE unanswered_questions SET state='escalation_queued' WHERE id=? AND state IN ('awaiting_urgency','urgency_expired','not_urgent')",(question['id'],))
         if self.notifier is None or not getattr(self.notifier,'configured',True):
             self.store.execute("UPDATE unanswered_questions SET state='delivery_failed',error='Discord is not configured' WHERE id=?",(question['id'],))
             self.store.execute("UPDATE escalation_outbox SET state='blocked',error='Discord is not configured' WHERE id=?",(question['id'],))
@@ -113,7 +171,69 @@ class EscalationService:
         else:
             answer=f"I'll ask {session.owner_name} in Discord."
         self._event(self.store.one('SELECT * FROM unanswered_questions WHERE id=?',(question['id'],)))
-        return AgentDecision(action='answer',reason='urgent confirmation',answer=answer)
+        return answer
+
+    def notes(self,sid):
+        return self.store.all('SELECT * FROM meeting_notes WHERE session_id=? ORDER BY created_at,id',(sid,))
+
+    def handle_note(self,sid,u):
+        """ "Alloy, take note that ..." / "let Aloy know that ...": keep it for the owner.
+
+        Notes reach the owner through the minutes ("Notes for <owner>"), never
+        Discord: a note needs no answer.
+        """
+        if not u.is_final:return None
+        session=self.repository.get_session(sid)
+        content=note_request(u.text,session.agent_name,session.owner_name)
+        if content is None:return None
+        if not content:
+            # "Take note of that": what was said just before.
+            earlier=[t for t in self.repository.get_transcript(sid) if t.spoken_at<u.spoken_at and t.text.strip()]
+            if not earlier:
+                return AgentDecision(action='answer',reason='note needs content',answer='What should I take note of?')
+            content=earlier[-1].text.strip()
+        now=self.clock()
+        for note in self.notes(sid):
+            # The same note heard again (a repeat or an echo) is kept once.
+            if now-note['created_at']<=60 and note['text'].casefold()==content.casefold():
+                return AgentDecision(action='stay_silent',reason='note already taken')
+        note={'id':str(uuid4()),'session_id':sid,'speaker':u.speaker[:100],'participant_id':u.participant_id,
+            'text':content[:2000],'state':'kept','created_at':now,'error':None}
+        self.store.execute('INSERT INTO meeting_notes(id,session_id,speaker,participant_id,text,state,created_at,error) VALUES(?,?,?,?,?,?,?,?)',
+            tuple(note.values()))
+        self.repository.record_event(sid,'note.taken',note)
+        return AgentDecision(action='answer',reason='note taken',
+            answer=f"Okay, I'll take note of that and let {session.owner_name} know about it.")
+
+    def handle_relay(self,sid,u,prompt_key,utterance_id):
+        """ "Could you ask Aloy if ..." / "let Aloy know about it": send it to the owner.
+
+        A request with its own subject becomes a new question. "About it" or
+        "about that" means the speaker's latest unanswered question.
+        """
+        if not u.is_final: return None
+        session=self.repository.get_session(sid)
+        text=' '.join(u.text.casefold().replace('\u2019',"'").split())
+        owner=owner_pattern(session.owner_name)
+        match=re.search(r"(?:\b(?:could|can|would|will) you\b|\bplease\b|^|[.!?,]\s)[\s,]*(?:(?:uh|um|so|and|also|just|alloy|aloy|please)[\s,]+)*"
+            r"(?:ask|tell|let|message|ping|notify|inform|check with)[\s,.]+"+owner+r"\b(?P<rest>.*)$",text)
+        if not match: return None
+        rest=match.group('rest')
+        # "... know about it", "about that": the speaker's latest open question.
+        refers_back=re.match(r"[\s,]*(?:know\b)?[\s,]*(?:about\s+)?(?:it|that|this|the question)\b",rest)
+        if not refers_back and question_terms(rest)-{'let','know','ask','tell','check','see','whether','him','her','them','for','me','maybe','like','discord','please','quickly'}:
+            question=self.open_question(sid,u,prompt_key,utterance_id)
+        else:
+            unidentified=u.speaker=='Unknown participant' and not u.participant_id
+            recent=[q for q in self.questions(sid)
+                if q['state'] in {'awaiting_urgency','urgency_expired','not_urgent','escalation_queued','awaiting_owner'}
+                and self.clock()-q['asked_at']<=600 and (unidentified or self._same_speaker(q,u))]
+            if not recent:
+                return AgentDecision(action='answer',reason='relay needs a question',answer=f"What should I ask {session.owner_name}?")
+            question=recent[-1]
+        if question['state'] in {'escalation_queued','awaiting_owner'}:
+            return AgentDecision(action='answer',reason='already escalated',answer=f"I've already asked {session.owner_name} about that.")
+        return AgentDecision(action='answer',reason='relay to owner',answer=self._escalate(question,session))
 
     async def run_once(self):
         with self.repository._connect() as db:
@@ -148,13 +268,27 @@ class EscalationService:
 
     async def receive_owner_reply(self,reply):
         settings=self.settings
-        if not settings or reply.guild_id!=settings.discord_guild_id or reply.author_id!=settings.discord_owner_user_id:
+        if not settings or reply.author_id!=settings.discord_owner_user_id:
+            return 'ignored'
+        dm=reply.guild_id is None
+        if (not settings.discord_escalation_dm) if dm else reply.guild_id!=settings.discord_guild_id:
             return 'ignored'
         if reply.is_bot or reply.is_webhook or reply.is_edit or reply.has_attachments or not reply.text.strip():
             return 'ignored'
-        question=self.store.one('SELECT * FROM unanswered_questions WHERE thread_id=?',(reply.channel_id,))
-        if not question and reply.channel_id==settings.discord_escalation_channel_id and reply.parent_message_id:
-            question=self.store.one('SELECT * FROM unanswered_questions WHERE parent_message_id=?',(reply.parent_message_id,))
+        if dm:
+            # All questions share the DM: Discord's Reply says which one; a
+            # plain message answers the only question still waiting.
+            question=reply.parent_message_id and self.store.one('SELECT * FROM unanswered_questions WHERE thread_id=? AND parent_message_id=?',(reply.channel_id,reply.parent_message_id))
+            if not question:
+                waiting=self.store.all("SELECT * FROM unanswered_questions WHERE thread_id=? AND state='awaiting_owner' ORDER BY asked_at",(reply.channel_id,))
+                if len(waiting)>1:
+                    await self._ack(waiting[-1],'Several questions are waiting. Please use Reply on the question you are answering.',reply.message_id+':which')
+                    return 'ambiguous'
+                question=waiting[0] if waiting else None
+        else:
+            question=self.store.one('SELECT * FROM unanswered_questions WHERE thread_id=?',(reply.channel_id,))
+            if not question and reply.channel_id==settings.discord_escalation_channel_id and reply.parent_message_id:
+                question=self.store.one('SELECT * FROM unanswered_questions WHERE parent_message_id=?',(reply.parent_message_id,))
         if not question: return 'ignored'
         sid=question['session_id']
         async with self.meeting.locks.setdefault(sid,asyncio.Lock()):

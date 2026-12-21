@@ -69,6 +69,10 @@ class MinutesService:
         questions=self.escalations.questions(sid)
         replies=self.store.all('SELECT r.*,q.question FROM owner_replies r JOIN unanswered_questions q ON q.id=r.question_id WHERE q.session_id=? ORDER BY r.created_at,r.id',(sid,))
         parts=[]
+        notes=self.escalations.notes(sid) if hasattr(self.escalations,'notes') else []
+        if notes:
+            owner=self.repository.get_session(sid).owner_name
+            parts.append(f'## Notes for {owner}\n'+'\n'.join(f'- {n["speaker"]}: {n["text"]}' for n in notes))
         if questions:
             parts.append('## Tracked questions\n'+ '\n'.join(f'- [{q["state"]}] {q["speaker"]}: {q["question"]}' for q in questions))
         accepted=[r for r in replies if r['state']!='too_long']

@@ -48,6 +48,23 @@ class PlaybackAck(Scoped):
     type: Literal['playback']='playback'
     key: Id
     state: Literal['queued','playing','completed','failed','cancelled']
+    # Times a live reply ran dry and the player filled the gap with silence.
+    underruns: Annotated[int,Field(ge=0,le=100000)]|None=None
+class LiveParticipant(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    id: Id
+    speaker: Annotated[str,Field(min_length=1,max_length=100)]
+class LiveAudio(Scoped):
+    type: Literal['live_audio']='live_audio'
+    pcm_base64: str
+    offset_ms: int=Field(ge=0)
+    participants: list[LiveParticipant]=Field(default_factory=list,max_length=8)
+    @field_validator('pcm_base64')
+    @classmethod
+    def pcm(cls,v):
+        data=decode_media(v,3200)
+        if len(data)!=3200:raise ValueError('Expected 100 ms mono 16 kHz PCM')
+        return v
 class AudioGap(Scoped):
     type: Literal['audio_gap']='audio_gap'
     participant_id: Id|None=None
@@ -56,6 +73,10 @@ class AudioGap(Scoped):
 class Disconnected(Scoped):
     type: Literal['disconnected']='disconnected'
     reason: Annotated[str,Field(max_length=100)]
+class MeetChat(Scoped):
+    type: Literal['meet_chat']='meet_chat'
+    ok: bool
+    reason: Annotated[str,Field(max_length=100)]|None=None
 class Ready(Strict):
     type: Literal['ready']='ready'
     gateway: bool
@@ -76,16 +97,26 @@ class Autocomplete(Strict):
 class OwnerReply(Strict):
     type: Literal['owner_reply']='owner_reply'
     id: Id
-    guild_id: Id
+    guild_id: Id|None=None  # None: a direct message
     channel_id: Id
     author_id: Id
+    reference_id: Id|None=None  # the message this one replies to
     content: Annotated[str,Field(max_length=4000)]
     bot: bool=False
     webhook: bool=False
     is_edit: bool=False
     has_attachments: bool=False
     created_at: AwareDatetime|None=None
-WorkerEvent=Annotated[Union[WorkerHealth,DiscordCommandRequest,AudioUtterance,PlaybackAck,AudioGap,Disconnected,Ready,Response,Autocomplete,OwnerReply],Field(discriminator='type')]
+class TextQuestion(Scoped):
+    type: Literal['text_question']='text_question'
+    message_id: Id
+    guild_id: Id
+    channel_id: Id
+    author_id: Id
+    speaker: Annotated[str,Field(min_length=1,max_length=100)]
+    content: Annotated[str,Field(min_length=1,max_length=4000)]
+    created_at: AwareDatetime
+WorkerEvent=Annotated[Union[MeetChat,WorkerHealth,DiscordCommandRequest,AudioUtterance,LiveAudio,PlaybackAck,AudioGap,Disconnected,Ready,Response,Autocomplete,OwnerReply,TextQuestion],Field(discriminator='type')]
 EVENT=TypeAdapter(WorkerEvent)
 def decode_media(value,limit):
     if not isinstance(value,str) or len(value)>4*((limit+2)//3): raise ValueError('Media exceeds limit')
@@ -110,6 +141,15 @@ class JoinCommand(RPC):
     generation: Id
     guild_id: Id
     channel_id: Id
+    live: bool=False
+class MeetJoinCommand(RPC):
+    type: Literal['meet_join']='meet_join'
+    session_id: Id
+    generation: Id
+    meeting_url: Annotated[str,Field(pattern=r'^https://meet\.google\.com/[a-z]{3}-[a-z]{4}-[a-z]{3}$')]
+    bot_name: Annotated[str,Field(min_length=1,max_length=100)]
+    # Posted in the meeting chat once admitted, like the /join reply on Discord.
+    chat_message: Annotated[str,Field(min_length=1,max_length=500)]|None=None
 class MuteCommand(RPC):
     type: Literal['mute']='mute'
     session_id: Id
@@ -124,11 +164,35 @@ class PlayCommand(RPC):
     @field_validator('audio_base64')
     @classmethod
     def audio(cls,v): decode_media(v,MAX_MP3); return v
+class PCMCommand(RPC):
+    type: Literal['pcm']='pcm'
+    session_id: Id
+    generation: Id
+    key: Id
+    audio_base64: str
+    @field_validator('audio_base64')
+    @classmethod
+    def pcm(cls,v):
+        data=decode_media(v,32000)
+        if len(data)%2:raise ValueError('PCM samples must be aligned')
+        return v
+class PCMEndCommand(RPC):
+    type: Literal['pcm_end']='pcm_end'
+    session_id: Id
+    generation: Id
+    key: Id
 class InteractionResult(RPC):
     type: Literal['interaction_result']='interaction_result'
     interaction_id: Id
     content: Annotated[str,Field(max_length=2000)]|None=None
     choices: list[dict[str,str]]|None=Field(default=None,max_length=25)
-WorkerCommand=Annotated[Union[StatusCommand,CallCommand,JoinCommand,MuteCommand,PlayCommand,InteractionResult],Field(discriminator='type')]
+class TextReplyCommand(RPC):
+    type: Literal['text_reply']='text_reply'
+    session_id: Id
+    generation: Id
+    channel_id: Id
+    message_id: Id
+    content: Annotated[str,Field(min_length=1,max_length=12000)]
+WorkerCommand=Annotated[Union[StatusCommand,CallCommand,JoinCommand,MeetJoinCommand,MuteCommand,PlayCommand,PCMCommand,PCMEndCommand,InteractionResult,TextReplyCommand],Field(discriminator='type')]
 COMMAND=TypeAdapter(WorkerCommand)
 def command(kind,**kwargs): return COMMAND.validate_python(dict(type=kind,**kwargs))

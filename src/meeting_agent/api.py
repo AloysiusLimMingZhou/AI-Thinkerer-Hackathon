@@ -61,6 +61,7 @@ from .models import (
     TranscriptEntry,
     UtteranceCreate,
 )
+from .meet_bridge import MeetAttendance, MeetJoinRequest, MeetWorker
 from .recall import RecallError, RecallService
 from .recall_api import router_for
 from .repository import SQLiteRepository
@@ -114,30 +115,71 @@ def create_app(
     discord_playback.on_budget=lambda sid: attendance.leave(sid,reason='budget')
     playback.adapters['discord']=discord_playback
     discord_audio=DiscordAudio(OpenAITranscriber(settings,budget),meeting,attendance)
+    if settings.discord_voice_mode=='gpt_live':
+        from .live_voice import LiveVoice
+        discord_playback=LiveVoice(settings,repository,discord_worker,attendance,budget)
+        discord_playback.meeting=meeting
+        discord_audio=discord_playback
+        playback.adapters['discord']=discord_playback
     attendance.audio=discord_audio
+    from .discord_text import DiscordTextReplies
+    discord_text=DiscordTextReplies(attendance,meeting)
 
     async def introduce(sid):
+        if settings.discord_voice_mode=='gpt_live':await discord_playback.start(sid)
         session=repository.get_session(sid)
         await meeting.queue_speech(sid,f"I'm {session.agent_name}, {session.owner_name}'s AI delegate. I transcribe this meeting and may answer aloud.",'intro:'+sid)
     async def finish_discord(sid):
         if attendance.store.attendance(sid)['state']=='budget_stopped':minutes_service.pending_budget(sid)
         else:minutes_service.schedule(sid)
     async def discord_event(event):
-        if event.type=='utterance':await discord_audio.submit(event)
+        if event.type=='text_question':await discord_text.handle(event)
+        elif event.type=='utterance' and settings.discord_voice_mode=='legacy':await discord_audio.submit(event)
+        elif event.type=='live_audio' and settings.discord_voice_mode=='gpt_live':await discord_audio.submit(event)
         elif event.type=='playback':await discord_playback.acknowledge(event)
         elif event.type=='audio_gap':repository.record_event(event.session_id,'discord.audio_gap',event.model_dump(mode='json'))
         elif event.type=='owner_reply':
             from .discord_client import OwnerReply
             from datetime import UTC,datetime
-            await escalations.receive_owner_reply(OwnerReply(message_id=event.id,guild_id=event.guild_id,channel_id=event.channel_id,author_id=event.author_id,text=event.content,created_at=event.created_at or datetime.now(UTC),is_bot=event.bot,is_webhook=event.webhook,is_edit=event.is_edit,has_attachments=event.has_attachments))
+            await escalations.receive_owner_reply(OwnerReply(message_id=event.id,guild_id=event.guild_id,channel_id=event.channel_id,author_id=event.author_id,text=event.content,created_at=event.created_at or datetime.now(UTC),parent_message_id=event.reference_id,is_bot=event.bot,is_webhook=event.webhook,is_edit=event.is_edit,has_attachments=event.has_attachments))
     attendance.on_started=introduce
     attendance.on_left=finish_discord
     attendance.on_event=discord_event
 
+    # Free Google Meet attendance from this computer (apps/meet-bridge).
+    from .live_voice import LiveVoice as MeetLiveVoice
+    meet_worker=MeetWorker(settings)
+    meet_attendance=MeetAttendance(settings,repository,meet_worker,budget)
+    meet_live=MeetLiveVoice(settings,repository,meet_worker,meet_attendance,budget)
+    meet_live.platform='google_meet'
+    meet_live.meeting=meeting
+    meet_attendance.live=meet_live
+    def meet_attending(sid):
+        row=meet_attendance.row(sid)
+        return bool(row and row['state'] in {'joining','active','leaving'})
+    playback.resolvers.append(lambda sid,session: meet_live if session.platform=='google_meet' and meet_attending(sid) else None)
+    async def meet_started(sid):
+        await meet_live.start(sid)
+        if meet_attendance.guest(sid):
+            # A guest does not announce itself; Live is ready to answer at once.
+            meet_attendance.store.execute("UPDATE discord_attendance SET introduction='completed' WHERE session_id=?",(sid,))
+            repository.record_event(sid,'meet.bridge',{'state':'listening','guest':True})
+            return
+        session=repository.get_session(sid)
+        await meeting.queue_speech(sid,f"I'm {session.agent_name}, {session.owner_name}'s AI delegate. I transcribe this meeting and may answer aloud.",'intro:'+sid)
+    async def meet_left(sid):
+        row=meet_attendance.row(sid)
+        if row and row['state']=='budget_stopped':minutes_service.pending_budget(sid)
+        else:minutes_service.schedule(sid)
+    meet_attendance.on_started=meet_started
+    meet_attendance.on_left=meet_left
+
     async def discord_voice_lifecycle():
         await discord_playback.recover()
         await attendance.recover()
-        if any(not getattr(settings,key) for key in ('discord_bot_token','discord_guild_id','discord_owner_user_id','discord_escalation_channel_id','openai_api_key','elevenlabs_api_key')):
+        required=['discord_bot_token','discord_guild_id','discord_owner_user_id','discord_escalation_channel_id','openai_api_key']
+        if settings.discord_voice_mode=='legacy':required.append('elevenlabs_api_key')
+        if any(not getattr(settings,key) for key in required if settings.discord_needs(key)):
             return
         try:
             await discord_worker.start()
@@ -156,9 +198,12 @@ def create_app(
         escalation_worker = asyncio.create_task(escalations.worker())
         gateway = asyncio.create_task(discord_voice_lifecycle() if settings.discord_voice_enabled else discord.gateway(escalations))
         minutes_worker = asyncio.create_task(minutes_service.worker())
+        await meet_attendance.recover()
         try:
             yield
         finally:
+            with suppress(Exception):
+                await meet_attendance.close()
             worker.cancel()
             escalation_worker.cancel()
             gateway.cancel()
@@ -197,6 +242,9 @@ def create_app(
     app.state.discord_worker = discord_worker
     app.state.discord_audio = discord_audio
     app.state.discord_playback = discord_playback
+    app.state.discord_text = discord_text
+    app.state.meet_attendance = meet_attendance
+    app.state.meet_live = meet_live
     app.state.minutes = minutes_service
     app.include_router(discord_router(discord,attendance))
     app.include_router(knowledge_router(knowledge))
@@ -286,6 +334,18 @@ def create_app(
         if session.purpose != "meeting":
             raise HTTPException(409, "This is a briefing; use /join to create a meeting")
         return session
+
+    @app.get('/sessions/{session_id}/meet-bridge',tags=['meet bridge'])
+    async def meet_bridge_status(session_id: str):
+        return meet_attendance.status(session_id)
+
+    @app.post('/sessions/{session_id}/meet-bridge/join',tags=['meet bridge'])
+    async def meet_bridge_join(session_id: str,payload: MeetJoinRequest):
+        return await meet_attendance.join(session_id,guest=payload.guest)
+
+    @app.post('/sessions/{session_id}/meet-bridge/leave',tags=['meet bridge'])
+    async def meet_bridge_leave(session_id: str):
+        return await meet_attendance.leave(session_id)
 
     @app.get('/sessions/{session_id}/questions',tags=['meeting'])
     async def questions(session_id: str):

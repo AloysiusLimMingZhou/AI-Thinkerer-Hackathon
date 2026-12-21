@@ -19,6 +19,16 @@ Never put the bot token in a `NEXT_PUBLIC_*` setting, URL, screenshot or commit.
 
 The backend validates that the escalation destination is a text channel in the configured server. Targets and the sole allowed owner mention come from these settings, never from a document, transcript or model output.
 
+### Questions by direct message
+
+Set `DISCORD_ESCALATION_DM=true` to receive questions as a DM from the bot
+instead of in the channel; `DISCORD_ESCALATION_CHANNEL_ID` is then not needed.
+The bot can message you because you share the configured server; keep "Allow
+direct messages from server members" on for that server. DMs have no threads,
+so answer with Discord's **Reply** on the question message. A plain message
+answers the question when only one is waiting; with several waiting, the bot
+asks you to use Reply. Only DMs from `DISCORD_OWNER_USER_ID` are read.
+
 ## Question and reply behavior
 
 An addressed unknown question is stored and receives the fixed spoken “I don't know…” prompt. The requesting speaker has 60 seconds to confirm urgency. Another identifiable speaker must explicitly address the agent and refer to that question. Ambiguous confirmations ask which question; negative or uncertain wording does not notify. Muted, preview, self and unknown-participant input cannot escalate.

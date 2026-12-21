@@ -318,6 +318,22 @@ class SQLiteRepository:
             for row in rows
         ]
 
+    def get_speaker_qa(self, session_id: str, participant_id: str | None, speaker: str) -> list[dict]:
+        """Read persisted turns by utterance identity, never by question text alone."""
+        with self._connect() as connection:
+            rows=connection.execute('''
+                SELECT t.text AS question,e.created_at,e.payload_json
+                FROM events e JOIN transcript t
+                  ON t.id=json_extract(e.payload_json,'$.utterance_id') AND t.session_id=e.session_id
+                WHERE e.session_id=? AND e.event_type='agent.decision'
+                  AND json_extract(e.payload_json,'$.action') IN ('answer','defer')
+                  AND ((? IS NOT NULL AND t.participant_id=?)
+                    OR (? IS NULL AND t.participant_id IS NULL AND t.speaker=?))
+                ORDER BY e.sequence DESC LIMIT 12
+            ''',(session_id,participant_id,participant_id,participant_id,speaker)).fetchall()
+        return [dict(question=row['question'],answer=json.loads(row['payload_json'])['answer'],
+            created_at=row['created_at']) for row in reversed(rows)]
+
     def get_dialogue(self, session_id: str) -> list[TranscriptEntry]:
         """Model context includes its own prior replies, without altering raw captions."""
         session = self.get_session(session_id)

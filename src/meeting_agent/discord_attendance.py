@@ -18,8 +18,9 @@ class DiscordAttendance:
         self.audio=None;self.on_started=None;self.on_left=None;self.on_event=None
 
     def missing(self):
-        names=('discord_bot_token','discord_guild_id','discord_owner_user_id','discord_escalation_channel_id','openai_api_key','elevenlabs_api_key')
-        result=[n.upper() for n in names if not getattr(self.settings,n)]
+        names=('discord_bot_token','discord_guild_id','discord_owner_user_id','discord_escalation_channel_id','openai_api_key')
+        if self.settings.discord_voice_mode=='legacy':names+=('elevenlabs_api_key',)
+        result=[n.upper() for n in names if not getattr(self.settings,n) and self.settings.discord_needs(n)]
         if not self.settings.discord_voice_enabled:result.append('DISCORD_VOICE_ENABLED')
         if not shutil.which(self.settings.discord_node_executable):result.append('DISCORD_NODE_EXECUTABLE')
         if not shutil.which(self.settings.discord_ffmpeg_executable):result.append('DISCORD_FFMPEG_EXECUTABLE')
@@ -39,7 +40,9 @@ class DiscordAttendance:
         attendance=None
         if row:
             attendance={**row,'health':json.loads(row['health_json']),'muted':bool(row['muted'])};attendance.pop('health_json',None)
-        return {'configured':not missing,'missing':missing,'voice_attendance_available':not missing,'attendance':attendance,'worker_health':self.worker.health().model_dump(exclude_none=True),'models':{'transcription':self.settings.openai_transcription_model,'answer':self.settings.openai_answer_model,'speech':self.settings.elevenlabs_model_id},'budget':self.budget.status().model_dump(mode='json')}
+        models={'transcription':self.settings.openai_transcription_model,'answer':self.settings.openai_answer_model,'speech':self.settings.elevenlabs_model_id}
+        if self.settings.discord_voice_mode=='gpt_live':models={'voice':self.settings.openai_live_model,'answer':self.settings.openai_answer_model}
+        return {'configured':not missing,'missing':missing,'voice_attendance_available':not missing,'attendance':attendance,'worker_health':self.worker.health().model_dump(exclude_none=True),'models':models,'budget':self.budget.status().model_dump(mode='json')}
 
     def choices(self,query):
         return [{'name':s.title[:100],'value':s.id} for s in self.briefings.list(query[:100])]
@@ -91,12 +94,14 @@ class DiscordAttendance:
         missing=self.missing()
         if missing:return {'ok':False,'code':'not_ready','missing':missing}
         # Admission must cover the introduction and a first bounded listening/answer operation.
-        self.budget.ensure_available([CostQuote(self.settings.elevenlabs_model_id,characters=400),CostQuote(self.settings.openai_transcription_model,audio_seconds=15),CostQuote(self.settings.openai_answer_model,input_tokens=32000,output_tokens=1000)])
+        voice_quotes=[CostQuote(self.settings.elevenlabs_model_id,characters=400),CostQuote(self.settings.openai_transcription_model,audio_seconds=15)]
+        if self.settings.discord_voice_mode=='gpt_live':voice_quotes=[CostQuote(self.settings.openai_live_model,audio_seconds=60)]
+        self.budget.ensure_available([*voice_quotes,CostQuote(self.settings.openai_answer_model,input_tokens=32000,output_tokens=1000)])
         session=self.briefings.snapshot(request.briefing_id,SessionCreate(title='Discord meeting '+datetime.now(UTC).strftime('%Y-%m-%d %H:%M'),owner_name='Owner',platform='discord'))
         generation=str(uuid4());self.worker.generations[session.id]=generation
         self.store.execute("INSERT INTO discord_attendance(session_id,guild_id,channel_id,generation,state,started_at) VALUES(?,?,?,?,'joining',?)",(session.id,request.guild_id,request.channel_id,generation,datetime.now(UTC).isoformat()))
         try:
-            health=await self.worker.request(command('join',session_id=session.id,generation=generation,guild_id=request.guild_id,channel_id=request.channel_id))
+            health=await self.worker.request(command('join',session_id=session.id,generation=generation,guild_id=request.guild_id,channel_id=request.channel_id,live=self.settings.discord_voice_mode=='gpt_live'))
         except WorkerUnavailable as error:
             if str(error) in {'voice_channel_required','voice_permissions_required','voice_start_failed'}:
                 self.store.transition(session.id,'failed',error=str(error))

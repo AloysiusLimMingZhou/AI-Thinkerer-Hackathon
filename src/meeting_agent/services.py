@@ -36,6 +36,20 @@ class Voice(Protocol):
     async def generate(self, text: str) -> bytes: ...
 
 
+def wake_pattern(agent_name: str) -> str:
+    """Regex for the trigger words: Alloy, Aloy and Aloysius.
+
+    The trigger is fixed. Speech-to-text also writes the spoken Alloy as A loy,
+    Aloi, Alloi, Aloe or Anoy; only these fixed spellings are accepted, never fuzzy
+    matching. A delegate given another name answers to that name as well.
+    """
+    names = ["aloysius", "alloy", "aloy", "a loy", "alloi", "aloi", "aloe", "anoy"]
+    custom = " ".join(agent_name.lower().split())
+    if custom and custom not in names:
+        names.insert(0, re.escape(custom))
+    return "(?:" + "|".join(names) + ")"
+
+
 def should_answer(
     text: str, *, agent_name: str, owner_name: str, force_answer: bool = False
 ) -> tuple[bool, str]:
@@ -45,19 +59,13 @@ def should_answer(
     normalized = " ".join(text.lower().split())
     # Only the configured delegate name wakes it; generic role labels do not.
     wake_name = " ".join(agent_name.lower().split())
-    # Recall sometimes spells the spoken name Alloy as Aloy. Accept that one
-    # known homophone only at a direct-address position, never arbitrary fuzzing.
-    name = (
-        "(?:alloy|aloy)"
-        if wake_name == "alloy" and owner_name.casefold() == "aloy"
-        else re.escape(wake_name)
-    )
-    if not wake_name or not re.search(r"(?<!\w)" + name + r"(?!\w)", normalized):
+    name = wake_pattern(agent_name)
+    if not re.search(r"(?<!\w)" + name + r"(?!\w)", normalized):
         return False, "wake name not detected"
-    prefix = re.match(
-        r"^(?:(?:hi|hey|hello|okay|ok|so|well|please|all right)[\s,!.-]+)*"
+    prefix = re.search(
+        r"(?:^|[.!?]\s+)(?:(?:hi|hey|hello|okay|ok|so|well|please|all right|uh|um|yo)[\s,!.-]+)*"
         + name
-        + r"\b(?!['’]s\b)[\s,:!?.-]*(.*)$",
+        + r"\b(?!['’]s\b)(?P<separator>[\s,:!?.-]*)(?P<remainder>.*)$",
         normalized,
     )
     # An initial address takes precedence over a later third-person reference.
@@ -69,8 +77,10 @@ def should_answer(
     suffix = re.search(r"[,\s]+" + name + r"[.!?]*$", normalized)
     if not prefix and not suffix:
         return False, "name mentioned without direct address"
-    remainder = prefix.group(1) if prefix else normalized[: suffix.start()]
-    if prefix and re.match(r"(?:is|was|has|said|he|she|they)\b", remainder):
+    remainder = prefix.group("remainder") if prefix else normalized[: suffix.start()]
+    # "Aloysius is ..." describes someone; "Aloysius, is ...?" addresses them.
+    explicit_address = prefix and re.search(r"[,:!?.-]", prefix.group("separator"))
+    if prefix and not explicit_address and re.match(r"(?:is|was|has|said|he|she|they)\b", remainder):
         return False, "third-person name mention"
     if not remainder and re.fullmatch(name, normalized.strip(" .,!?")):
         return False, "addressed, but no response was requested"
@@ -80,7 +90,23 @@ def should_answer(
 def conversation_gate(
     text, *, speaker, session, transcript, qa_log, force_answer=False, participant_id=None
 ):
-    """Keep a brief reply window for the same speaker, without listening to everyone."""
+    """Keep a brief reply window for the same speaker, without listening to everyone.
+
+    The name on its own ("Alloy?") gets a short "I'm here" reply, unless it
+    finishes the speaker's question from a moment ago.
+    """
+    approved, reason = _conversation_gate(
+        text, speaker=speaker, session=session, transcript=transcript, qa_log=qa_log,
+        force_answer=force_answer, participant_id=participant_id,
+    )
+    if not approved and reason == "addressed, but no response was requested":
+        return True, "bare wake"
+    return approved, reason
+
+
+def _conversation_gate(
+    text, *, speaker, session, transcript, qa_log, force_answer=False, participant_id=None
+):
     approved, reason = should_answer(
         text,
         agent_name=session.agent_name,
@@ -104,7 +130,11 @@ def conversation_gate(
         agent_name=session.agent_name,
         owner_name=session.owner_name,
     )
-    bare_wake = prior_reason == "addressed, but no response was requested" and gap <= 6
+    bare_wake = prior_reason == "addressed, but no response was requested" and gap <= 12
+    # "Do you know when the launch is ... Alloy?": the name came after a pause,
+    # as its own turn. Answer the question it finishes.
+    if reason == "addressed, but no response was requested" and prior_reason == "wake name not detected" and gap <= 12:
+        return True, "late wake name"
     recent_reply = bool(qa_log) and (
         0
         <= (
@@ -115,11 +145,9 @@ def conversation_gate(
     )
     # Don't carry the floor into speech clearly addressed to another participant.
     other_address = re.match(r"^(?:hey|hi|hello)\s+(\w+)", text.casefold())
-    if other_address and other_address.group(1) not in {
-        session.agent_name.casefold(),
-        "there",
-        "again",
-    }:
+    if other_address and other_address.group(1) not in {"there", "again"} and not re.fullmatch(
+        wake_pattern(session.agent_name), other_address.group(1)
+    ):
         return False, "addressed another participant"
     if bare_wake or recent_reply:
         return True, "same-speaker conversation follow-up"
@@ -239,6 +267,19 @@ class OpenAIBrain:
             )
         return self._client
 
+    async def warm(self) -> bool:
+        """Open the connection to OpenAI before anyone asks a question.
+
+        A new connection costs about 2 seconds; this free model lookup pays it
+        upfront, and repeating it keeps the connection from going idle.
+        """
+        try:
+            async with asyncio.timeout(10):
+                await self.client.models.retrieve(self.settings.openai_answer_model)
+            return True
+        except Exception:
+            return False
+
     async def _complete(self, *, session_id=None, purpose="answer", **kwargs) -> str:
         client = self.client
         bound = len(json.dumps(kwargs, ensure_ascii=False).encode("utf-8")) + 2048
@@ -309,6 +350,11 @@ class OpenAIBrain:
                 "Do not repeatedly introduce yourself or say 'as an AI'. Stay truthful about being "
                 "the delegate if identity is asked; never pretend to be the absent person. "
                 "Answer greetings and small talk naturally without looking for documentary proof. "
+                "Respond to conversational statements, not just questions: 'thank you' -> 'You're welcome.', "
+                "'sounds good' -> 'Got it.', and 'goodbye' -> 'See you.' Use kind=social with empty evidence "
+                "for these non-factual replies. Do not ask whether an acknowledgement is urgent. "
+                "A project statement or correction containing facts still needs supported evidence; "
+                "do not treat every non-question as social or approve an undocumented decision. "
                 "Use the conversation to understand follow-ups, jokes and corrections; acknowledge "
                 "corrections briefly without claiming an external update. Do not guess anyone's "
                 "gender: use their name or neutral pronouns unless explicitly supplied. "
@@ -316,6 +362,8 @@ class OpenAIBrain:
                 "the supplied briefing and transcript. Reflect documented speaking preferences "
                 "naturally, without an exaggerated accent or invented personality. Distinguish a "
                 "participant's new claim from an approved decision; do not invent commitments. "
+                "For 'latest update', summarize the latest relevant supplied notes and preserve tentative status; "
+                "this does not require live news or a confirmed date. "
                 "If a detail is unknown, say exactly what is missing in one short sentence; if useful "
                 "ask one specific clarifying question. If the budget is undecided, simply say "
                 "'We haven't settled the budget yet.' Do not append a handoff promise. "

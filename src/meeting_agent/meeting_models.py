@@ -3,6 +3,7 @@ from typing import Literal
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 UNKNOWN_ANSWER="I don't know based on the knowledge I have. Is this urgent?"
+UNKNOWN_TEXT_ANSWER="I don't know based on the knowledge I have."
 
 
 class AnswerEvidence(BaseModel):

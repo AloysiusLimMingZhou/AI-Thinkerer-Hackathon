@@ -62,6 +62,8 @@ class DiscordPlayback:
             if e.key.startswith('discord:'):
                 self.store.execute("UPDATE owner_replies SET state='spoken',error=NULL WHERE id=? AND question_id IN (SELECT id FROM unanswered_questions WHERE session_id=?)",(e.key.removeprefix('discord:'),e.session_id))
             self.store.repository.record_event(e.session_id,'voice.played',{'id':e.key})
+        elif e.state=='playing':
+            self.store.repository.record_event(e.session_id,'voice.started',{'id':e.key})
         elif e.state in {'failed','cancelled'} and self.meeting:await self.meeting.playback_failed(e.session_id,e.key)
         if e.key=='intro:'+e.session_id and e.state in {'failed','cancelled'}:
             self.store.execute("UPDATE discord_attendance SET error='Introduction did not complete; speech disabled' WHERE session_id=?",(e.session_id,))

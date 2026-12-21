@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_CEILING
 
-PRICE_VERSION = "2026-10-15"
+PRICE_VERSION = "2026-11-03"
 
 
 class UnknownRate(ValueError):
@@ -33,7 +33,11 @@ def estimate_micro_usd(quote: CostQuote) -> int:
     seconds = Decimal(str(quote.audio_seconds))
     if not seconds.is_finite() or seconds < 0:
         raise ValueError("Audio duration must be finite and nonnegative")
-    if quote.model == "gpt-transcribe":
+    if quote.model == 'gpt-live-1':
+        if quote.input_tokens or quote.output_tokens or quote.characters:
+            raise ValueError('Unexpected Live session usage')
+        amount=seconds*Decimal(50_000)/60
+    elif quote.model == "gpt-transcribe":
         if quote.input_tokens or quote.output_tokens or quote.characters:
             raise ValueError("Unexpected transcription usage")
         amount = seconds.to_integral_value(rounding=ROUND_CEILING) * 75

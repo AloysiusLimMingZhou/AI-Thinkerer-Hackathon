@@ -1,0 +1,55 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Fake Meet</title></head>
+<body>
+<div id="lobby">
+ <input aria-label="Your name" value="">
+ <div role="button" aria-label="Turn off camera (ctrl + e)" tabindex="0" onclick="this.setAttribute('aria-label','Turn on camera (ctrl + e)')">cam</div>
+ <button id="ask" onclick="ask()">Ask to join</button>
+</div>
+<div id="waiting" hidden>Asking to be let in…</div>
+<div id="call" hidden>
+ <div data-participant-id="me">me</div><div data-participant-id="other">other</div>
+ <button aria-label="Leave call" onclick="leave('You left the meeting')">end</button>
+ <button aria-label="Chat with everyone" onclick="document.getElementById('chatbox').hidden=false">chat</button>
+ <div id="chatbox" hidden><textarea aria-label="Send a message" onkeydown="if(event.key==='Enter'){event.preventDefault();window.chat.push(this.value);this.value='';}"></textarea></div>
+</div>
+<div id="after"></div>
+<script>
+window.joinedAs=null;window.chat=[];
+function ask(){
+ window.joinedAs=document.querySelector('input').value;
+ document.getElementById('lobby').hidden=true;document.getElementById('waiting').hidden=false;
+ const mode=new URL(location.href).searchParams.get('mode');
+ if(mode==='deny')setTimeout(()=>{document.getElementById('waiting').textContent='Someone in the call denied your request to join';},300);
+ else setTimeout(startCall,500);
+}
+async function startCall(){
+ const ctx=new AudioContext();const osc=ctx.createOscillator();osc.frequency.value=440;
+ const gain=ctx.createGain();gain.gain.value=.3;const dst=ctx.createMediaStreamDestination();
+ osc.connect(gain).connect(dst);osc.start();
+ // mode=pristine: like Meet, take RTCPeerConnection from a fresh blank iframe,
+ // so a patched window.RTCPeerConnection never sees the call's tracks.
+ let PC=RTCPeerConnection;const mode=new URL(location.href).searchParams.get('mode');
+ if(mode==='pristine'||mode==='webaudio'){
+  const f=document.createElement('iframe');f.style.display='none';document.body.appendChild(f);PC=f.contentWindow.RTCPeerConnection;
+ }
+ const a=new PC(),b=new PC();
+ a.onicecandidate=e=>e.candidate&&b.addIceCandidate(e.candidate);b.onicecandidate=e=>e.candidate&&a.addIceCandidate(e.candidate);
+ dst.stream.getTracks().forEach(t=>a.addTrack(t,dst.stream));
+ // mode=webaudio: like Meet, play the call through Web Audio, no media element.
+ b.ontrack=e=>{
+  if(mode==='webaudio'){const out=new AudioContext();out.createMediaStreamSource(e.streams[0]).connect(out.destination);return;}
+  const el=new Audio();el.srcObject=e.streams[0];el.play().catch(()=>{});
+ };
+ const offer=await a.createOffer();await a.setLocalDescription(offer);await b.setRemoteDescription(offer);
+ const answer=await b.createAnswer();await b.setLocalDescription(answer);await a.setRemoteDescription(answer);
+ const mic=await navigator.mediaDevices.getUserMedia({audio:true,video:false});
+ const analyser=ctx.createAnalyser();analyser.fftSize=2048;ctx.createMediaStreamSource(mic).connect(analyser);
+ const data=new Float32Array(2048);window.peak=0;
+ setInterval(()=>{analyser.getFloatTimeDomainData(data);for(const v of data)window.peak=Math.max(window.peak,Math.abs(v));},20);
+ document.getElementById('waiting').hidden=true;document.getElementById('call').hidden=false;
+}
+function leave(text){document.getElementById('call').remove();document.getElementById('after').textContent=text;}
+function endForEveryone(){leave('The call has ended');}
+</script>
+</body></html>

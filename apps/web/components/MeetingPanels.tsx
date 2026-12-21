@@ -136,8 +136,8 @@ export function AnswersPanel({
                     <div className={styles.sources}>
                       <h4>From its notes</h4>
                       <ul>
-                        {a.citations.map((c) => (
-                          <li key={c.id}>
+                        {a.citations.map((c, citationIndex) => (
+                          <li key={`${c.id}:${citationIndex}`}>
                             <Icon name="doc" size={14} />
                             <span>{c.title}</span>
                             <span className={styles.sourceKind}>{c.source}</span>
