@@ -1,0 +1,17 @@
+{
+  "name": "personal-meeting-meet-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "test": "node --test",
+    "start": "node src/worker.mjs",
+    "setup": "node src/setup.mjs"
+  },
+  "dependencies": {
+    "playwright-core": "1.66.1"
+  }
+}

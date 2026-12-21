@@ -22,3 +22,16 @@ test('budget displays held money and local reset; blocked notes never claim a su
  assert.equal(minutesState({state:'pending_budget'},true).ready,false);
  assert.equal(minutesState({state:'pending_budget'},true).label,'Generate notes');
 });
+test('free Meet bridge status drives the meeting view',async()=>{
+ const {attendanceView:view,loadAttendance:load}=await import('../lib/attendance.ts');
+ const session={id:'m',platform:'google_meet',purpose:'meeting',agent_name:'Alloy',status:'created'};
+ const meet=state=>({configured:true,missing:[],meeting_url:'https://meet.google.com/abc-defg-hij',guest:true,busy_with:null,
+  attendance:{state,error:state==='failed'?'meet_denied':null,started_at:'',ended_at:null,introduction:'pending',health:{},muted:false}});
+ assert.equal(view(session,null,null,meet('joining')).label,'Asking to join');
+ assert.equal(view(session,null,null,meet('joining')).live,true);
+ assert.match(view(session,null,null,meet('active')).detail,/Guest mode/);
+ assert.equal(view(session,null,null,meet('failed')).detail,'The host declined the request to join.');
+ assert.equal(view(session,null,null,meet('ended')).live,false);
+ const loaded=await load(session,{bot:async()=>null,discordAttendance:async()=>{throw Error('no');},meetBridge:async()=>meet('active')});
+ assert.equal(loaded.meet.attendance.state,'active');
+});

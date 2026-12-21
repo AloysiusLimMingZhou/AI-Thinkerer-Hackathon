@@ -5,9 +5,10 @@ import { addNote, launchBot, leaveMeeting, sayInMeeting, tryLine, writeMinutes }
 import { BackendDown } from "@/components/BackendDown";
 import {BudgetPanel} from "@/components/BudgetPanel";
 import {DiscordAttendancePanel} from "@/components/DiscordAttendancePanel";
+import {MeetBridgePanel} from "@/components/MeetBridgePanel";
 import {BriefingEditor} from "@/components/BriefingEditor";
 import {attendanceView,loadAttendance} from "@/lib/attendance";
-import type {DiscordAttendance,BudgetStatus} from "@/lib/api-types";
+import type {DiscordAttendance,BudgetStatus,MeetBridgeStatus} from "@/lib/api-types";
 import { BotPanel } from "@/components/BotPanel";
 import { CopyButton } from "@/components/CopyButton";
 import { DownloadMenu, type DownloadOption } from "@/components/DownloadMenu";
@@ -54,6 +55,7 @@ interface Loaded {
   session: Session;
   bot: Bot | null;
   discord: DiscordAttendance | null;
+  meet: MeetBridgeStatus | null;
   budget: BudgetStatus;
   transcript: TranscriptEntry[];
   events: BackendEvent[];
@@ -68,7 +70,7 @@ async function load(id: string): Promise<Loaded | null> {
   if (!session) return null;
   if(session.purpose==='briefing') {
     const [knowledge,budget]=await Promise.all([backend.knowledge(id),backend.budgetStatus()]);
-    return {session,bot:null,discord:null,budget,knowledge,transcript:[],events:[],minutes:null,questions:[],finalization:{session_id:id,state:'idle',error:null}};
+    return {session,bot:null,discord:null,meet:null,budget,knowledge,transcript:[],events:[],minutes:null,questions:[],finalization:{session_id:id,state:'idle',error:null}};
   }
   const [attendance, transcript, events, minutes, knowledge, questions, finalization,budget] = await Promise.all([loadAttendance(session,backend), backend.transcript(id), backend.events(id), backend.minutes(id), backend.knowledge(id), backend.questions(id), backend.finalization(id),backend.budgetStatus()]);
   return { session, ...attendance, budget, transcript, events, minutes, knowledge, questions, finalization };
@@ -93,7 +95,7 @@ export default async function MeetingPage({ params, searchParams }: Params) {
   const notes = data.knowledge.map((item) => ({ ...item, content: item.preview }));
   const lines = mergedTranscript(transcript, answers, agent);
   const tl = timeline(transcript, answers, silences);
-  const attendance=attendanceView(session,bot,data.discord);
+  const attendance=attendanceView(session,bot,data.discord,data.meet);
   const live = attendance.live;
   const platform = platformOf(session.meeting_url);
   const when = bot?.join_at ? `${clock(bot.join_at)} on ${shortDay(bot.join_at)}` : undefined;
@@ -171,7 +173,8 @@ export default async function MeetingPage({ params, searchParams }: Params) {
 
       <div className={styles.layout}>
         <div className={`sheet ${styles.record}`}>
-          {session.platform==='discord' ? <DiscordAttendancePanel session={session} attendance={data.discord} gaps={events.filter(e=>e.type==='discord.audio_gap').map(e=>`${String(e.payload.spoken_at||e.created_at)}: ${String(e.payload.reason||'Audio unavailable')}`)}/> : <BotPanel
+          {session.platform!=='discord' && data.meet && !bot && <MeetBridgePanel sessionId={session.id} agent={agent} status={data.meet} view={attendance}/>}
+          {session.platform==='discord' ? <DiscordAttendancePanel session={session} attendance={data.discord} gaps={events.filter(e=>e.type==='discord.audio_gap').map(e=>`${String(e.payload.spoken_at||e.created_at)}: ${String(e.payload.reason||'Audio unavailable')}`)}/> : (bot || !data.meet) && <BotPanel
             agent={agent}
             owner={session.owner_name}
             label={state.label}

@@ -8,7 +8,8 @@ Discord voice attendance and `/join` are implemented and verified with offline t
 
 - **Google Meet:** paste the meeting URL, add knowledge, confirm participant awareness, then send or schedule the Recall bot.
 - **Discord:** choose Discord briefing, give it a name and add text/TXT/Markdown/text PDF/DOCX. Save, then use `/join channel:#voice-channel briefing:<prepared briefing>` in your configured guild. The briefing picker is optional: no selection starts with empty knowledge. Failed uploads remain recoverable drafts.
-- Only the configured Discord owner can use `/join`, `/leave`, `/mute`, `/unmute`, `/stop-speaking` and `/status`. Controls reply privately; meeting answers are voice only.
+- Only the configured Discord owner can use `/join`, `/leave`, `/mute`, `/unmute`, `/stop-speaking` and `/status`. Controls reply privately; spoken questions get voice answers.
+- **Discord text questions:** open the joined voice channel's text chat and type `@Alloy When is the Deloitte visit?` (select the bot's actual mention). Any member with access to that chat can ask. The bot replies there in text using the meeting's briefing knowledge, including while voice is muted. Text answers do not interrupt speech. Tagged thanks get a short acknowledgement. Questions and answers are saved in the meeting notes.
 - Muting stops speech while notes continue. After departure, the complete chronological transcript becomes minutes with tracked-question, owner-answer and capture-gap appendices. Budget-blocked notes show **Generate notes** for an explicit later retry.
 
 Slack, Microsoft and Zoom integrations remain outside active use. Historical records remain readable. Full-duplex interruption, Google Drive import, connector token renewal, retention controls and multi-user authentication remain incomplete.
@@ -65,7 +66,53 @@ At 60 billed audio minutes, 5,000 spoken characters and 50,000 input/5,000 outpu
 
 Live answers send the current question, at most eight retrieved knowledge chunks and the latest 12 dialogue utterances (2,000 characters each) to Luna. The local address gate runs first. Final notes use the complete chronological transcript in sections of at most 30,000 characters and bounded synthesis. Evidence excerpts are checked before factual answers can be spoken.
 
+### Native streaming voice for Discord
+
+Set `DISCORD_VOICE_MODE=gpt_live`, `OPENAI_LIVE_MODEL=gpt-live-1`, and
+`OPENAI_LIVE_VOICE=marin` in the root `.env`, then restart the backend and start a
+new attendance. The selected configuration uses this mode. Set the mode to
+`legacy` to return to the completed-clip STT and ElevenLabs pipeline.
+
+Native mode streams mixed 16 kHz mono PCM in 100 ms frames to a persistent Live
+WebSocket and starts Discord playback from received PCM chunks. The application
+still controls wake names, participant follow-ups, factual evidence and urgency;
+Live's unrequested speech is dropped. Thanks, greetings and short acknowledgements
+use local responses and skip the reasoning request. Other answers still use the
+configured answer model and can take longer than the 2–3 second latency target.
+
+Live sessions cost **$0.05 per connected minute ($3/hour)**, including silence,
+muted listening and backend work, plus separately billed backend model calls.
+The existing monthly cap remains active. The application reserves a bounded
+connected duration upfront, leaving reasoning headroom, and disconnects before
+that duration expires. `OPENAI_LIVE_MAX_SECONDS` defaults to 3600; low remaining
+budget can shorten the connection. Missing final usage leaves the reservation held
+as uncertain rather than claiming no cost. There is no automatic paid reconnect.
+
+Live has no transcript turn-done event. Input coalescing uses a bounded silence
+window. Output requires transcript coverage of the approved reply and its closing
+words, followed by a quiet drain window; a pause alone does not end a sentence.
+The native player tolerates missing chunks until explicit stream end, and local
+playback errors fail that reply without being classified as a broken Live socket.
+Discord player ACKs confirm actual playback. Simultaneous
+speakers are mixed without speeding up the audio; overlapping transcript spans have
+unknown identity and cannot confirm urgent notifications. The native transport,
+silence windows, model access and real response latency need private-call acceptance
+testing. See [migration details](docs/GPT_LIVE_MIGRATION.md).
+
 Original upload bytes and Discord audio clips are discarded after processing. SQLite retains normalized knowledge, transcripts, events, minutes, cost records and bounded Recall playback audio. There is no automatic Discord history ingestion.
+
+Text mentions are handled only in the standard voice channel the bot is currently
+attending, in both voice modes. The bot needs **View Channel, Send Messages and Read
+Message History** there. No new slash-command registration is needed; restart the
+backend to load the feature. Text Q&A uses the existing answer model, grounding
+checks and shared budget, without STT or TTS. Unknown text answers do not start
+voice urgency prompts or notify the owner. Messages without a direct mention,
+edits, bots, webhooks and other channels are ignored. There is one pending question
+per author and at most eight overall. Long answers are split into Discord-sized
+messages with mentions disabled. Duplicate messages are claimed once, and replies
+finishing after departure are suppressed. Failed or uncertain delivery is recorded;
+ask again with a new mention to retry. Live Discord text delivery still needs a
+private-call check.
 
 ## Architecture
 

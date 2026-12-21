@@ -13,7 +13,7 @@ from .escalations import DeliveryError, DiscordQuestionRef
 @dataclass(frozen=True)
 class OwnerReply:
     message_id: str
-    guild_id: str
+    guild_id: str | None  # None: a direct message
     channel_id: str
     author_id: str
     text: str
@@ -37,10 +37,12 @@ class DiscordTransport:
         self.gateway_state='disabled' if not self.configured else 'disconnected'
         self.client=None
         self.channel_checked=False
+        self.dm_channel=None
 
     @property
     def missing(self):
-        return [key.upper() for key in ('discord_bot_token','discord_guild_id','discord_escalation_channel_id','discord_owner_user_id') if not getattr(self.settings,key)]
+        return [key.upper() for key in ('discord_bot_token','discord_guild_id','discord_escalation_channel_id','discord_owner_user_id')
+            if not getattr(self.settings,key) and self.settings.discord_needs(key)]
 
     @property
     def configured(self): return not self.missing
@@ -72,9 +74,18 @@ class DiscordTransport:
         nonce=hashlib.sha256(key.encode()).hexdigest()[:25]
         return await self._request('POST',f'/channels/{channel}/messages',{'content':content,'nonce':nonce,'enforce_nonce':True,'allowed_mentions':mentions(owner)})
 
+    async def _owner_dm(self):
+        if not self.dm_channel:
+            result=await self._request('POST','/users/@me/channels',{'recipient_id':self.settings.discord_owner_user_id})
+            self.dm_channel=str(result['id'])
+        return self.dm_channel
+
     async def send_question(self,question):
         sid,qid=question['session_id'],question['id']
-        if not self.channel_checked:
+        dm=self.settings.discord_escalation_dm
+        # A DM has no threads: the owner answers with Discord's Reply instead.
+        target=await self._owner_dm() if dm else self.settings.discord_escalation_channel_id
+        if not dm and not self.channel_checked:
             channel=await self._request('GET',f'/channels/{self.settings.discord_escalation_channel_id}')
             if channel.get('guild_id')!=self.settings.discord_guild_id or channel.get('type')!=0:
                 raise DeliveryError('Use a text channel in the configured Discord guild')
@@ -85,12 +96,20 @@ class DiscordTransport:
         segments=[question['question'][i:i+1800] for i in range(0,len(question['question']),1800)] or ['']
         if not parent:
             session=self.store.repository.get_session(sid)
-            header=f'<@{self.settings.discord_owner_user_id}> {session.title[:40]} — {question["speaker"][:30]} asks. Please reply in this question’s thread.'
-            result=await self._message(self.settings.discord_escalation_channel_id,header+f'\nQuestion segment 1/{len(segments)}\n'+segments[0],qid+':parent',self.settings.discord_owner_user_id)
+            if dm:
+                header=f'{session.title[:40]} — {question["speaker"][:30]} asks. Use Reply on this message to answer.'
+            else:
+                header=f'<@{self.settings.discord_owner_user_id}> {session.title[:40]} — {question["speaker"][:30]} asks. Please reply in this question’s thread.'
+            result=await self._message(target,header+f'\nQuestion segment 1/{len(segments)}\n'+segments[0],qid+':parent',None if dm else self.settings.discord_owner_user_id)
             parent=result['id']
             with self.store.repository._connect() as db:
                 db.execute('UPDATE unanswered_questions SET parent_message_id=? WHERE id=?',(parent,qid))
                 db.execute('UPDATE escalation_outbox SET parent_message_id=?,sent_segments=1 WHERE question_id=?',(parent,qid))
+        if not thread and dm:
+            thread=target
+            with self.store.repository._connect() as db:
+                db.execute('UPDATE unanswered_questions SET thread_id=? WHERE id=?',(thread,qid))
+                db.execute('UPDATE escalation_outbox SET thread_id=? WHERE question_id=?',(thread,qid))
         if not thread:
             result=await self._request('POST',f'/channels/{self.settings.discord_escalation_channel_id}/messages/{parent}/threads',{'name':f'Question {qid[:8]}','auto_archive_duration':1440})
             thread=result['id']
@@ -111,7 +130,7 @@ class DiscordTransport:
         if not self.configured: return
         import discord
         intents=discord.Intents.none()
-        intents.guilds=True; intents.guild_messages=True; intents.message_content=True
+        intents.guilds=True; intents.guild_messages=True; intents.message_content=True; intents.dm_messages=True
         client=discord.Client(intents=intents,max_messages=None)
         self.client=client
         @client.event
@@ -120,8 +139,7 @@ class DiscordTransport:
         async def on_disconnect(): self.gateway_state='disconnected'
         @client.event
         async def on_message(message):
-            if not message.guild: return
-            reply=OwnerReply(message_id=str(message.id),guild_id=str(message.guild.id),channel_id=str(message.channel.id),author_id=str(message.author.id),text=message.content,created_at=message.created_at,
+            reply=OwnerReply(message_id=str(message.id),guild_id=str(message.guild.id) if message.guild else None,channel_id=str(message.channel.id),author_id=str(message.author.id),text=message.content,created_at=message.created_at,
                 parent_message_id=str(message.reference.message_id) if message.reference and message.reference.message_id else None,
                 is_bot=message.author.bot,is_webhook=bool(message.webhook_id),has_attachments=bool(message.attachments),is_edit=bool(message.edited_at))
             try: await escalations.receive_owner_reply(reply)

@@ -15,6 +15,7 @@ export function SendForm({ ready }: { ready: boolean }) {
   const [state, action, pending] = useActionState<ActionState, FormData>(sendToMeeting, null);
   const [agent, setAgent] = useState(DEFAULT_AGENT);
   const [scheduled, setScheduled] = useState(false);
+  const [via, setVia] = useState<'computer'|'recall'>('computer');
   const [values, setValues] = useState({ meeting_url: "", title: "", notes: "", owner_name: DEFAULT_OWNER });
   const update = (name: keyof typeof values, value: string) => setValues((old) => ({ ...old, [name]: value }));
 
@@ -72,7 +73,19 @@ export function SendForm({ ready }: { ready: boolean }) {
         People say “{name}” to ask it something, e.g. “{name}, what’s the latest on the budget?” It joins as “{name} (AI delegate)”.
       </p>
 
-      {platform === 'google_meet' && <WhenField onChange={setScheduled} />}
+      {platform === 'google_meet' && <label className={styles.field}>
+        <span className={styles.label}>Send with</span>
+        <select name="via" value={via} onChange={(e) => { setVia(e.target.value as 'computer'|'recall'); setScheduled(false); }} disabled={pending}>
+          <option value="computer">This computer (free)</option>
+          <option value="recall">Recall bot (paid)</option>
+        </select>
+        <span className={styles.hint}>{via === 'computer' ? `A Chrome window on this computer asks to join as ${name}. Keep the computer on until it leaves.` : 'Recall sends a cloud bot. Needs Recall keys in the backend.'}</span>
+      </label>}
+      {platform === 'google_meet' && via === 'computer' && <label className={styles.consent}>
+        <input type="checkbox" name="guest" value="yes" defaultChecked />
+        <span>Guest mode: join quietly, with no spoken introduction. It still answers when someone says “{name}”.</span>
+      </label>}
+      {platform === 'google_meet' && via === 'recall' && <WhenField onChange={setScheduled} />}
 
       {platform === 'google_meet' && <label className={styles.consent}>
         <input type="checkbox" name="consent" value="yes" required />
@@ -84,7 +97,7 @@ export function SendForm({ ready }: { ready: boolean }) {
         {pending ? 'Saving…' : platform === 'discord' ? 'Save Discord briefing' : scheduled ? `Schedule ${name}` : `Send ${name} now`}
       </button>
 
-      {platform === 'google_meet' && !ready && <p className={styles.note}>The backend is missing some settings (see below), so the launch will fail until they’re added.</p>}
+      {platform === 'google_meet' && via === 'recall' && !ready && <p className={styles.note}>The backend is missing some settings (see below), so the launch will fail until they’re added.</p>}
 
       <div aria-live="polite">
         {state?.error && (

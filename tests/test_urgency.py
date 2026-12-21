@@ -77,6 +77,17 @@ async def test_confirmed_urgent_question_has_one_persisted_outbox(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_urgency_statement_followed_by_notification_question_confirms_original(tmp_path):
+    h=urgency_harness(tmp_path)
+    await h.service.ingest(h.sid,h.utterance('Alloy, what is the budget?'))
+    decision=await h.service.ingest(h.sid,h.utterance("It's quite urgent. Could you let Aloy know about it?"))
+    assert decision.reason in {'urgent confirmation','relay to owner'}
+    questions=h.escalations.questions(h.sid)
+    assert len(questions)==1
+    assert questions[0]['state']=='escalation_queued'
+
+
+@pytest.mark.asyncio
 async def test_other_speaker_generic_yes_and_expiry_do_not_ping(tmp_path):
     h=urgency_harness(tmp_path)
     await h.service.ingest(h.sid,h.utterance('Alloy, what is the budget?'))
@@ -148,3 +159,155 @@ async def test_old_questions_ignore_later_generic_yes_and_no(tmp_path,state):
         decision=await h.service.ingest(h.sid,h.utterance(text))
         assert decision.action=='stay_silent'
     assert len(h.playback.queued)==spoken
+
+
+@pytest.mark.asyncio
+async def test_it_is_urgent_without_yes_confirms(tmp_path):
+    h=urgency_harness(tmp_path)
+    await h.service.ingest(h.sid,h.utterance('Alloy, do you know if the marketing money has been approved'))
+    decision=await h.service.ingest(h.sid,h.utterance('Uh, it is urgent. Could you let Alloy know about it'))
+    assert decision.reason in {'urgent confirmation','relay to owner'}
+    assert h.escalations.questions(h.sid)[0]['state']=='escalation_queued'
+
+
+UNKNOWN=dict(speaker='Unknown participant',participant_id=None)
+
+
+@pytest.mark.asyncio
+async def test_yes_or_no_after_the_urgency_prompt_needs_no_name(tmp_path):
+    h=urgency_harness(tmp_path)
+    await h.service.ingest(h.sid,h.utterance('Do you know if there is a budget for catering, Alloy',**UNKNOWN))
+    decision=await h.service.ingest(h.sid,h.utterance('Yes, it is urgent. Could you let Aloysius know about it',**UNKNOWN))
+    assert decision.answer=="I'll ask Aloy in Discord."
+    await h.escalations.run_once()
+    assert len(h.notifier.sent)==1
+
+
+@pytest.mark.asyncio
+async def test_not_urgent_after_the_prompt_needs_no_name(tmp_path):
+    h=urgency_harness(tmp_path)
+    await h.service.ingest(h.sid,h.utterance('Alloy, is there a budget for catering?',**UNKNOWN))
+    decision=await h.service.ingest(h.sid,h.utterance("No, it's not urgent",**UNKNOWN))
+    assert decision.reason=='not urgent'
+    assert h.escalations.questions(h.sid)[0]['state']=='not_urgent'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('text',['Uh, could you ask Aloy if there is a budget for the catering','Alloy, could you ask Aloysius if there is a budget for the catering','Please check with Aloy whether catering has a budget'])
+async def test_asking_the_bot_to_ask_the_owner_sends_the_question(tmp_path,text):
+    h=urgency_harness(tmp_path)
+    decision=await h.service.ingest(h.sid,h.utterance(text))
+    assert decision.reason=='relay to owner'
+    assert decision.answer=="I'll ask Aloy in Discord."
+    await h.escalations.run_once()
+    assert len(h.notifier.sent)==1
+    assert 'catering' in h.escalations.questions(h.sid)[0]['question']
+
+
+@pytest.mark.asyncio
+async def test_let_the_owner_know_about_it_sends_the_last_open_question(tmp_path):
+    h=urgency_harness(tmp_path)
+    await h.service.ingest(h.sid,h.utterance('Alloy, is there a budget for catering?'))
+    await h.service.ingest(h.sid,h.utterance("No, it's not urgent"))
+    decision=await h.service.ingest(h.sid,h.utterance('Actually, could you let Aloy know about it'))
+    assert decision.reason=='relay to owner'
+    await h.escalations.run_once()
+    assert len(h.notifier.sent)==1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('text',["I'll ask Aloy later",'Aloy is away this week',"No, don't tell Aloy"])
+async def test_talking_about_the_owner_is_not_a_relay_request(tmp_path,text):
+    h=urgency_harness(tmp_path)
+    decision=await h.service.ingest(h.sid,h.utterance(text))
+    assert decision.reason!='relay to owner'
+    await h.escalations.run_once()
+    assert not h.notifier.sent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('text',['Yes, could you let Alloy know about it? Maybe like, ask him in discord','Could you tell Alloy about that'])
+async def test_let_alloy_know_means_the_owner(tmp_path,text):
+    # Alloy and Aloy sound the same; "let Alloy know" is about the owner.
+    h=urgency_harness(tmp_path)
+    await h.service.ingest(h.sid,h.utterance('Alloy, is there a budget for catering?'))
+    decision=await h.service.ingest(h.sid,h.utterance(text))
+    assert decision.reason=='relay to owner'
+    questions=h.escalations.questions(h.sid)
+    assert len(questions)==1 and 'catering' in questions[0]['question']
+    await h.escalations.run_once()
+    assert len(h.notifier.sent)==1
+
+
+@pytest.mark.asyncio
+async def test_relay_survives_a_transcript_full_stop_before_the_name(tmp_path):
+    h=urgency_harness(tmp_path)
+    decision=await h.service.ingest(h.sid,h.utterance('Okay, uh Would you ask. Aloysius whether if we can get free pizza for testers'))
+    assert decision.reason=='relay to owner'
+    assert 'pizza' in h.escalations.questions(h.sid)[0]['question']
+
+
+TAKEN="Okay, I'll take note of that and let Aloy know about it."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('text,note',[
+    ('The client wants the report by Friday, please take note of that Alloy','The client wants the report by Friday'),
+    ('Alloy please take note of the new budget of five thousand','the new budget of five thousand'),
+    ('Alloy please take note that the venue moved to level three','the venue moved to level three'),
+    ('Alloy, maybe you can let Aloy know that the deadline moved to Monday','the deadline moved to Monday'),
+    ('Alloy, could you tell Aloysius that the vendor signed','the vendor signed'),
+    ('Alloy, make a note that Sam owns the launch','Sam owns the launch'),
+])
+async def test_take_note_saves_it_for_the_minutes_only(tmp_path,text,note):
+    h=urgency_harness(tmp_path)
+    decision=await h.service.ingest(h.sid,h.utterance(text))
+    assert (decision.reason,decision.answer)==('note taken',TAKEN),decision
+    assert [n['text'] for n in h.escalations.notes(h.sid)]==[note]
+    await h.escalations.run_once()
+    assert h.notifier.sent==[]  # never posted to Discord
+    from meeting_agent.minutes import MinutesService
+    appendix=MinutesService(h.repo,None,h.escalations)._appendix(h.sid)
+    assert '## Notes for Aloy' in appendix and note in appendix
+
+
+@pytest.mark.asyncio
+async def test_take_note_of_that_uses_what_was_just_said(tmp_path):
+    h=urgency_harness(tmp_path)
+    await h.service.ingest(h.sid,h.utterance('The catering order is confirmed for twenty people',speaker='Sam',participant_id='sam'))
+    decision=await h.service.ingest(h.sid,h.utterance('Alloy, take note of that'))
+    assert decision.answer==TAKEN
+    assert [n['text'] for n in h.escalations.notes(h.sid)]==['The catering order is confirmed for twenty people']
+
+
+@pytest.mark.asyncio
+async def test_a_note_heard_twice_is_kept_once(tmp_path):
+    h=urgency_harness(tmp_path)
+    await h.service.ingest(h.sid,h.utterance('Alloy please take note that the venue moved'))
+    again=await h.service.ingest(h.sid,h.utterance('Alloy please take note that the venue moved'))
+    assert again.action=='stay_silent'
+    assert len(h.escalations.notes(h.sid))==1
+
+
+@pytest.mark.asyncio
+async def test_asking_the_owner_is_still_a_question_not_a_note(tmp_path):
+    h=urgency_harness(tmp_path)
+    decision=await h.service.ingest(h.sid,h.utterance('Alloy, could you ask Aloy if there is a budget for catering'))
+    assert decision.reason=='relay to owner'
+    assert h.escalations.notes(h.sid)==[]
+
+
+@pytest.mark.asyncio
+async def test_note_needs_no_discord_setup(tmp_path):
+    h=urgency_harness(tmp_path)
+    h.notifier.configured=False
+    decision=await h.service.ingest(h.sid,h.utterance('Alloy please take note that the venue moved'))
+    assert decision.answer==TAKEN
+    assert len(h.escalations.notes(h.sid))==1
+
+
+@pytest.mark.asyncio
+async def test_the_bots_own_note_reply_heard_back_is_not_a_note(tmp_path):
+    h=urgency_harness(tmp_path)
+    await h.service.ingest(h.sid,h.utterance("Okay, I'll take note of that and let Aloysius know about it."))
+    assert h.escalations.notes(h.sid)==[]

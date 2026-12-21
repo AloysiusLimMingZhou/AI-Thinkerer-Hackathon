@@ -2,6 +2,12 @@ import {spawn} from 'node:child_process';
 import OpusScript from 'opusscript';
 import {event} from './protocol.mjs';
 const RATE=48000, CHANNELS=2, MAX_PCM=15*RATE*CHANNELS*2;
+export function decoderAvailable(){
+ try{
+  const decoder=new OpusScript(RATE,CHANNELS,OpusScript.Application.AUDIO);
+  decoder.delete();return true;
+ }catch{return false;}
+}
 export function decodePacket(packet,decoder=new OpusScript(RATE,CHANNELS,OpusScript.Application.AUDIO)){
  try{return Buffer.from(decoder.decode(packet));}finally{if(arguments.length<2)decoder.delete();}
 }

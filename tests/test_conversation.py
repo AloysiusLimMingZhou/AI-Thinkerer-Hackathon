@@ -176,8 +176,9 @@ def test_normal_speech_is_not_rewritten(answer):
 @pytest.mark.parametrize(
     "text,answer,expected",
     [
-        ("Thanks", "Friday.", False),
-        ("Thank you.", "Friday.", False),
+        # Thanks after an answer keeps the floor, so it gets a quick "You're welcome".
+        ("Thanks", "Friday.", True),
+        ("Thank you.", "Friday.", True),
         ("Yeah I think Friday works for everyone", "Friday.", False),
         ("And what about the venue", "Friday.", True),
         ("Actually it moved to Monday", "Friday.", True),

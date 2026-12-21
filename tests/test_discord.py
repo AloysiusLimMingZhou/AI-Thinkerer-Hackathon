@@ -118,3 +118,27 @@ async def test_gateway_maps_new_message_and_uses_content_intent(tmp_path,monkeyp
     await transport.gateway(h.escalations)
     assert intents[0].message_content and not intents[0].members and not intents[0].voice_states
     assert received[0].parent_message_id=='555' and received[0].author_id=='333'
+
+
+def dm_settings():
+    return Settings(discord_bot_token='test-only',discord_guild_id='111',discord_owner_user_id='333',discord_escalation_dm=True)
+
+
+@pytest.mark.asyncio
+async def test_dm_mode_sends_the_question_privately_to_the_owner(tmp_path):
+    h=urgency_harness(tmp_path); q=await pending(h); requests=[]
+    def handle(request):
+        requests.append((request.method,request.url.path,json.loads(request.content) if request.content else None))
+        if request.url.path.endswith('/users/@me/channels'):return httpx.Response(200,json={'id':'dm','type':1})
+        return httpx.Response(200,json={'id':'msg-1'})
+    transport=DiscordTransport(dm_settings(),h.escalations.store,transport=httpx.MockTransport(handle))
+    assert transport.configured  # no escalation channel needed
+    ref=await transport.send_question(q)
+    assert (ref.parent_message_id,ref.thread_id)==('msg-1','dm')
+    assert requests[0]==('POST','/api/v10/users/@me/channels',{'recipient_id':'333'})
+    assert [(m,p) for m,p,_ in requests[1:]]==[('POST','/api/v10/channels/dm/messages')]
+    body=requests[1][2]
+    assert 'budget' in body['content'] and 'Reply' in body['content']
+    assert body['allowed_mentions']['users']==[]
+    await transport.acknowledge(h.escalations.questions(h.sid)[0] | {'thread_id':'dm'},'Thanks','k')
+    assert requests[-1][1]=='/api/v10/channels/dm/messages'

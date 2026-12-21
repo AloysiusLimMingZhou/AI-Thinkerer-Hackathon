@@ -14,6 +14,11 @@ class EscalationStore:
                     state TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,next_at REAL NOT NULL DEFAULT 0,
                     parent_message_id TEXT,thread_id TEXT,error TEXT
                 );
+                CREATE TABLE IF NOT EXISTS meeting_notes (
+                    id TEXT PRIMARY KEY,session_id TEXT NOT NULL REFERENCES sessions(id),
+                    speaker TEXT NOT NULL,participant_id TEXT,text TEXT NOT NULL,
+                    state TEXT NOT NULL,created_at REAL NOT NULL,error TEXT
+                );
                 CREATE TABLE IF NOT EXISTS owner_replies (
                     id TEXT PRIMARY KEY,question_id TEXT NOT NULL REFERENCES unanswered_questions(id),
                     text TEXT NOT NULL,created_at TEXT NOT NULL,state TEXT NOT NULL,error TEXT

@@ -144,3 +144,252 @@ async def test_evidence_quote_tolerates_case_spacing_and_quote_marks(tmp_path):
 def test_common_small_talk_is_social(text,expected):
     from meeting_agent.meeting_service import social_request
     assert social_request(text,'Alloy') is expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('text',['All right, thank you so much, Alloy.','Thanks, Alloy!','Okay, thank you, Alloy.','Thanks so much, Alloy.','Thank you for your help, Alloy.','Sounds good, Alloy.','Understood, Alloy.'])
+async def test_acknowledgements_do_not_need_knowledge_or_model(tmp_path,text):
+    h=harness(tmp_path,knowledge=False)
+    async def unexpected(*args):
+        pytest.fail('Acknowledgements must not make an answer-model request')
+    h.service.brain.answer=unexpected
+    result=await h.service.ingest(h.sid,h.utterance(text))
+    assert result.action=='answer'
+    assert 'urgent' not in result.answer.lower()
+    assert h.repo.get_qa_log(h.sid)[-1]['citations']==[]
+
+
+@pytest.mark.asyncio
+async def test_factual_statement_is_not_accepted_as_social_acknowledgement(tmp_path):
+    h=harness(tmp_path,knowledge=False)
+    result=await h.service.ingest(h.sid,h.utterance('Alloy, thanks for confirming the launch is Monday.'))
+    # A statement: neither "You're welcome" nor a knowledge search.
+    assert result.action=='stay_silent' and result.reason=='not a question'
+
+
+@pytest.mark.asyncio
+async def test_interleaved_speaker_preserves_own_followup_topic(tmp_path):
+    h=harness(tmp_path)
+    await h.service.ingest(h.sid,h.utterance())
+    await h.service.ingest(h.sid,h.utterance('Alloy, what is the catering menu?',speaker='Sam',participant_id='sam'))
+    queries=[]
+    search=h.knowledge.search
+    def capture(sid,query):
+        queries.append(query)
+        return search(sid,query)
+    h.knowledge.search=capture
+    result=await h.service.ingest(h.sid,h.utterance('Could you tell me more about it?'))
+    assert result.action=='answer'
+    assert 'launch' in queries[-1]
+    assert 'catering' not in queries[-1]
+
+
+@pytest.mark.asyncio
+async def test_unknown_answer_records_retrieval_and_grounding_outcome(tmp_path):
+    h=harness(tmp_path)
+    async def answer(*args):
+        return BrainAnswer(kind='unknown',text='',evidence=[])
+    h.service.brain.answer=answer
+    await h.service.ingest(h.sid,h.utterance())
+    diagnostic=[e['payload'] for e in h.repo.get_events(h.sid) if e['type']=='agent.retrieval']
+    assert len(diagnostic)==1
+    assert diagnostic[0]['chunk_ids']
+    assert diagnostic[0]['model_kind']=='unknown'
+    assert diagnostic[0]['grounding']=='model_unknown'
+
+
+@pytest.mark.asyncio
+async def test_quote_across_a_wrapped_line_is_still_supported(tmp_path):
+    h=harness(tmp_path,knowledge=False)
+    h.repo.add_context(h.sid,[ContextNoteCreate(title='Demo',content='The council demo is tentative. It is not\n  confirmed until the council replies.')])
+    async def answer(session,question,history,context):
+        return BrainAnswer(kind='supported',text='Not yet confirmed.',evidence=[AnswerEvidence(chunk_id=context[0].id,quote='It is not confirmed until the council replies.')])
+    h.service.brain.answer=answer
+    decision=await h.service.ingest(h.sid,h.utterance('Alloy, is the council demo confirmed?'))
+    assert decision.action=='answer'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('text',['Bye-bye Alloy','Okay, thank you, bye bye, Alloy','Goodbye Alloy'])
+async def test_goodbye_gets_a_short_reply(tmp_path,text):
+    h=harness(tmp_path)
+    decision=await h.service.ingest(h.sid,h.utterance(text))
+    assert (decision.action,decision.answer)==('answer','See you.')
+
+
+@pytest.mark.asyncio
+async def test_name_after_a_pause_answers_the_whole_question(tmp_path):
+    h=harness(tmp_path)
+    asked=[]
+    async def answer(session,question,history,context):
+        asked.append(question)
+        return BrainAnswer(kind='supported',text='Friday.',evidence=[AnswerEvidence(chunk_id=context[0].id,quote='Launch Friday.')])
+    h.service.brain.answer=answer
+    assert (await h.service.ingest(h.sid,h.utterance('Do you know when is the launch'))).action=='stay_silent'
+    decision=await h.service.ingest(h.sid,h.utterance(', Alloy'))
+    assert decision.action=='answer'
+    assert asked==['Do you know when is the launch, Alloy']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('text',['Alloy',', Alloy','Yo, Aloy','Hey Aloysius','Alloy, are you there?'])
+async def test_name_without_a_question_says_alloy_is_here(tmp_path,text):
+    h=harness(tmp_path)
+    async def unexpected(*args):pytest.fail('No model call for the name alone')
+    h.service.brain.answer=unexpected
+    decision=await h.service.ingest(h.sid,h.utterance(text))
+    assert (decision.action,decision.answer)==('answer',"Hey, Alloy's here.")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('text',['Uh, Alloy, how- how is it going',"Alloy, how's your day been going",'Hey Alloy, how are you doing today?'])
+async def test_small_talk_is_answered_instantly(tmp_path,text):
+    h=harness(tmp_path)
+    async def unexpected(*args):pytest.fail('Small talk must not wait for the model')
+    h.service.brain.answer=unexpected
+    decision=await h.service.ingest(h.sid,h.utterance(text))
+    assert decision.answer=='Doing well, thanks! How about you?'
+
+
+@pytest.mark.asyncio
+async def test_filler_plays_while_the_answer_is_prepared(tmp_path):
+    h=harness(tmp_path)
+    h.playback.filler=True
+    release=asyncio.Event()
+    async def answer(session,question,history,context):
+        await release.wait()
+        return BrainAnswer(kind='supported',text='Friday.',evidence=[AnswerEvidence(chunk_id=context[0].id,quote='Launch Friday.')])
+    h.service.brain.answer=answer
+    task=asyncio.create_task(h.service.ingest(h.sid,h.utterance('Alloy, when is launch?')))
+    for _ in range(50):
+        if h.playback.queued:break
+        await asyncio.sleep(.01)
+    assert h.playback.queued[0].text=='Let me search up the knowledge base, hold up.'
+    release.set()
+    decision=await task
+    assert h.playback.queued[-1].text=='Friday.'
+    assert [turn['answer'] for turn in h.repo.get_qa_log(h.sid)]==['Friday.']
+    assert decision.answer=='Friday.'
+
+
+@pytest.mark.asyncio
+async def test_no_filler_for_small_talk_or_without_knowledge(tmp_path):
+    h=harness(tmp_path,knowledge=False)
+    h.playback.filler=True
+    await h.service.ingest(h.sid,h.utterance('Thanks, Alloy'))
+    await h.service.ingest(h.sid,h.utterance('Alloy, when is launch?'))
+    assert not any('knowledge base' in item.text for item in h.playback.queued)
+
+
+@pytest.mark.asyncio
+async def test_filler_reaches_live_through_the_playback_router(tmp_path):
+    from meeting_agent.playback import PlaybackRouter
+    h=harness(tmp_path)
+    h.playback.filler=True
+    with h.repo._connect() as db:db.execute("UPDATE sessions SET purpose='meeting',platform='discord' WHERE id=?",(h.sid,))
+    router=PlaybackRouter(h.repo,{'discord':h.playback})
+    h.service.playback=router
+    release=asyncio.Event()
+    async def answer(session,question,history,context):
+        await release.wait()
+        return BrainAnswer(kind='supported',text='Friday.',evidence=[AnswerEvidence(chunk_id=context[0].id,quote='Launch Friday.')])
+    h.service.brain.answer=answer
+    task=asyncio.create_task(h.service.ingest(h.sid,h.utterance('Alloy, when is launch?')))
+    for _ in range(50):
+        if h.playback.queued:break
+        await asyncio.sleep(.01)
+    release.set();await task
+    assert h.playback.queued[0].text.startswith('Let me search')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('text',['[cough','[sneeze] [sniff]','[breath','[laughter]'])
+async def test_noise_only_transcripts_are_ignored(tmp_path,text):
+    h=harness(tmp_path)
+    await h.service.ingest(h.sid,h.utterance('Alloy, when is launch?'))
+    decision=await h.service.ingest(h.sid,h.utterance(text))
+    assert (decision.action,decision.reason)==('stay_silent','no speech')
+    assert len(h.playback.queued)==1
+
+
+@pytest.mark.asyncio
+async def test_noise_tags_are_removed_from_real_speech(tmp_path):
+    h=harness(tmp_path)
+    decision=await h.service.ingest(h.sid,h.utterance('[sneeze] [sniff] Okay, Alloy, when is launch?'))
+    assert decision.action=='answer'
+    assert h.repo.get_transcript(h.sid)[-1].text=='Okay, Alloy, when is launch?'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('text',['Okay, can Okay, thank you','Okay okay thank you so much'])
+async def test_messy_thanks_are_still_thanks(tmp_path,text):
+    h=harness(tmp_path)
+    await h.service.ingest(h.sid,h.utterance('Alloy, when is launch?'))
+    decision=await h.service.ingest(h.sid,h.utterance(text))
+    assert decision.answer=="You're welcome."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('text',['Alright, uh, are you there','Okay so, can you hear me'])
+async def test_presence_check_with_filler_words(tmp_path,text):
+    h=harness(tmp_path)
+    await h.service.ingest(h.sid,h.utterance('Hey Alloy, how is it going'))
+    decision=await h.service.ingest(h.sid,h.utterance(text))
+    assert decision.answer=="Hey, Alloy's here."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('text',['All right, sure. Thank you, Alloy','Great, that works, thank you Alloy',
+    'Okay, perfect, thanks for that Alloy','Thank you so much for the update, Alloy','Alright cool, thanks again'])
+async def test_thanks_after_other_words_is_still_thanks(tmp_path,text):
+    h=harness(tmp_path)
+    await h.service.ingest(h.sid,h.utterance('Alloy, when is launch?'))
+    decision=await h.service.ingest(h.sid,h.utterance(text))
+    assert decision.answer=="You're welcome.",decision
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('text',['Alloy, can you check the budget, thank you','Alloy, thanks, what is the budget?',
+    'Alloy, what is the budget? Thanks'])
+async def test_a_request_with_thanks_is_still_a_request(tmp_path,text):
+    h=harness(tmp_path)
+    decision=await h.service.ingest(h.sid,h.utterance(text))
+    assert decision.answer!="You're welcome.",decision
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('text',['Hey Aloy, how is it going on','Hi Aloysius, how are things going','Alloy, how are you doing today?'])
+async def test_how_is_it_going_is_small_talk(tmp_path,text):
+    h=harness(tmp_path)
+    decision=await h.service.ingest(h.sid,h.utterance(text))
+    assert decision.answer=='Doing well, thanks! How about you?',decision
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('text',['Alloy, the launch moved to Friday','Hmm, as well','All right, do you know what',
+    'Alloy, I think we should talk about'])
+async def test_only_questions_reach_the_knowledge_base(tmp_path,text):
+    h=harness(tmp_path)
+    await h.service.ingest(h.sid,h.utterance('Alloy, when is launch?'))
+    searched=[]
+    search=h.knowledge.search
+    h.knowledge.search=lambda sid,query:searched.append(query) or search(sid,query)
+    decision=await h.service.ingest(h.sid,h.utterance(text))
+    assert decision.action=='stay_silent',decision
+    assert searched==[]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('text',["Alloy, do you know what's the agenda on today",'Alloy what is the budget',
+    'Aloy, when is launch?','Alloy, can you tell me who owns the launch','Alloy, tell me about the launch'])
+async def test_questions_without_a_question_mark_still_count(tmp_path,text):
+    h=harness(tmp_path)
+    decision=await h.service.ingest(h.sid,h.utterance(text))
+    assert decision.action!='stay_silent',decision
+
+
+@pytest.mark.asyncio
+async def test_anoy_is_heard_as_the_wake_word(tmp_path):
+    h=harness(tmp_path)
+    decision=await h.service.ingest(h.sid,h.utterance('Hey Anoy, how is it going on'))
+    assert decision.answer=='Doing well, thanks! How about you?',decision

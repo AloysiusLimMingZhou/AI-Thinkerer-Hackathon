@@ -214,6 +214,27 @@ async def test_stt_concurrency_queue_bound_and_speaker_order(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_slow_reply_does_not_hold_transcription_slots(tmp_path):
+    h=await flow(tmp_path)
+    entered=asyncio.Event();release=asyncio.Event();third_transcribed=asyncio.Event()
+    async def ingest(*args):
+        entered.set()
+        await release.wait()
+    async def transcribe(wav,*,session_id,event_id):
+        if event_id=='third':third_transcribed.set()
+        return 'Meeting discussion.'
+    h.meeting.ingest=ingest;h.transcriber.transcribe=transcribe
+    try:
+        await h.audio.submit(h.event('first',participant_id='a'))
+        await h.audio.submit(h.event('second',participant_id='b'))
+        await asyncio.wait_for(entered.wait(),1)
+        await h.audio.submit(h.event('third',participant_id='c'))
+        await asyncio.wait_for(third_transcribed.wait(),1)
+    finally:
+        release.set();await h.audio.drain();await h.audio.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('leave_fails',[False,True])
 async def test_budget_stop_attempts_leave_and_reaps_uncertain_worker(tmp_path,leave_fails):
     from meeting_agent.discord_worker import WorkerUnavailable

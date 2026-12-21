@@ -91,3 +91,52 @@ async def test_owner_playback_failure_surfaces_attention_on_its_question(tmp_pat
     await h.service.playback_failed(h.sid,'discord:'+h.reply.message_id)
     assert h.escalations.store.one('SELECT * FROM owner_replies')['state']=='needs_attention'
     assert 'playback' in h.escalations.questions(h.sid)[0]['error'].lower()
+
+
+async def dm_harness(tmp_path,count=1):
+    from test_discord import dm_settings
+    h=urgency_harness(tmp_path); h.escalations.settings=dm_settings()
+    for index in range(count):
+        await h.service.ingest(h.sid,h.utterance(['Alloy, what is the budget?','Alloy, when is the launch date?'][index]))
+        await h.service.ingest(h.sid,h.utterance('Yes, it is urgent'))
+        await h.escalations.run_once()
+    for index,q in enumerate(h.escalations.questions(h.sid)):
+        h.escalations.store.execute("UPDATE unanswered_questions SET parent_message_id=?,thread_id='dm' WHERE id=?",(f'dm-msg-{index}',q['id']))
+    assert [q['state'] for q in h.escalations.questions(h.sid)]==['awaiting_owner']*count
+    h.playback.queued.clear(); h.acks=[]
+    async def acknowledge(question,text,key): h.acks.append(text)
+    h.notifier.acknowledge=acknowledge
+    h.reply=OwnerReply(message_id='owner-dm-1',guild_id=None,channel_id='dm',author_id='333',text='It is 500.',created_at=datetime.now(UTC))
+    return h
+
+
+@pytest.mark.asyncio
+async def test_dm_reply_to_the_question_message_answers_it(tmp_path):
+    h=await dm_harness(tmp_path,2)
+    assert await h.escalations.receive_owner_reply(replace(h.reply,parent_message_id='dm-msg-1'))=='queued'
+    assert [q['state'] for q in h.escalations.questions(h.sid)]==['awaiting_owner','answered']
+
+
+@pytest.mark.asyncio
+async def test_plain_dm_answers_the_only_waiting_question(tmp_path):
+    h=await dm_harness(tmp_path)
+    assert await h.escalations.receive_owner_reply(h.reply)=='queued'
+    assert h.escalations.questions(h.sid)[0]['state']=='answered'
+    assert [p.text for p in h.playback.queued]==['Aloy says: It is 500.']
+
+
+@pytest.mark.asyncio
+async def test_plain_dm_with_several_waiting_questions_asks_which(tmp_path):
+    h=await dm_harness(tmp_path,2)
+    assert await h.escalations.receive_owner_reply(h.reply)=='ambiguous'
+    assert [q['state'] for q in h.escalations.questions(h.sid)]==['awaiting_owner']*2
+    assert len(h.acks)==1 and 'Reply' in h.acks[0]
+
+
+@pytest.mark.asyncio
+async def test_dms_are_ignored_unless_dm_mode_is_on_or_from_someone_else(tmp_path):
+    h=await dm_harness(tmp_path)
+    assert await h.escalations.receive_owner_reply(replace(h.reply,author_id='999'))=='ignored'
+    h.escalations.settings=discord_settings()
+    assert await h.escalations.receive_owner_reply(h.reply)=='ignored'
+    assert h.escalations.questions(h.sid)[0]['state']=='awaiting_owner'
