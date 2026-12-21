@@ -17,9 +17,16 @@ async def test_interrupted_send_is_visible_and_not_automatically_repeated(tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_unknown_identity_cannot_confirm_even_with_question_reference(tmp_path):
+async def test_unknown_identity_can_only_answer_the_one_pending_prompt(tmp_path):
     h=urgency_harness(tmp_path)
     await h.service.ingest(h.sid,h.utterance('Alloy, what is the budget?'))
-    await h.service.ingest(h.sid,h.utterance('Alloy, the budget is urgent',speaker='Unknown participant',participant_id=None))
+    await h.service.ingest(h.sid,h.utterance('Alloy, what is the catering plan?',speaker='Sam',participant_id='sam'))
+    decision=await h.service.ingest(h.sid,h.utterance('Yes, urgent',speaker='Unknown participant',participant_id=None))
+    assert decision.answer=='Which question is urgent?'
+    await h.escalations.run_once()
+    assert not h.notifier.sent
+    now=h.escalations.clock()
+    h.escalations.clock=lambda: now+61
+    await h.service.ingest(h.sid,h.utterance('Yes, urgent',speaker='Unknown participant',participant_id=None))
     await h.escalations.run_once()
     assert not h.notifier.sent

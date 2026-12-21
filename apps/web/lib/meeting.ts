@@ -330,6 +330,10 @@ export function activityFrom(events: BackendEvent[], agent: string, stateLabel: 
         out.push({ ...base, title: "Made a private suggestion", tone: "quiet" });
         break;
       case "transcript.utterance":
+      case "agent.retrieval":
+      case "discord.audio_timing":
+      case "voice.started":
+      case "voice.live_transcript":
         break; // shown in the transcript instead
       default:
         out.push({ ...base, title: e.type.replace(/[._]/g, " "), tone: e.type.endsWith("failed") ? "problem" : "quiet" });

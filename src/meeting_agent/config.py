@@ -33,18 +33,31 @@ class Settings:
     recall_media_base_url: str | None = None
     recall_calendar_callback_uri: str | None = None
     discord_voice_enabled: bool = False
+    discord_voice_mode: str = 'legacy'
+    openai_live_model: str = 'gpt-live-1'
+    openai_live_voice: str = 'marin'
+    openai_live_max_seconds: int = 3600
     discord_node_executable: str = 'node'
     discord_ffmpeg_executable: str = 'ffmpeg'
     discord_max_attendance_seconds: int = 14400
     discord_bot_token: str | None = None
+    meet_bridge_enabled: bool = True
+    meet_chrome_executable: str | None = None
+    meet_profile_dir: Path = Path('data/meet-profile')
     discord_guild_id: str | None = None
     discord_escalation_channel_id: str | None = None
     discord_owner_user_id: str | None = None
+    # Send owner questions as a direct message instead of the escalation channel.
+    discord_escalation_dm: bool = False
     ai_monthly_soft_limit_usd: str = "5"
     ai_monthly_hard_limit_usd: str = "8"
     ai_budget_timezone: str = "Asia/Kuala_Lumpur"
 
     def __post_init__(self):
+        if self.discord_voice_mode not in {'legacy','gpt_live'}:
+            raise ValueError('Discord voice mode must be legacy or gpt_live')
+        if self.openai_live_model!='gpt-live-1' or not 60<=self.openai_live_max_seconds<=14400:
+            raise ValueError('Unsupported Live model or duration')
         if not 60 <= self.discord_max_attendance_seconds <= 14400:
             raise ValueError('Discord maximum attendance must be 60..14400 seconds')
         from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -57,6 +70,10 @@ class Settings:
                 raise ValueError("Require 0 <= soft limit <= positive hard limit")
         except (ArithmeticError, ZoneInfoNotFoundError, TypeError) as exc:
             raise ValueError("Invalid monthly budget settings") from exc
+
+    def discord_needs(self,key):
+        """Whether a Discord setting is required: the channel is not, for DMs."""
+        return not (key=='discord_escalation_channel_id' and self.discord_escalation_dm)
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -71,13 +88,21 @@ class Settings:
             ai_monthly_hard_limit_usd=os.getenv('AI_MONTHLY_HARD_LIMIT_USD','8'),
             ai_budget_timezone=os.getenv('AI_BUDGET_TIMEZONE','Asia/Kuala_Lumpur'),
             discord_voice_enabled=os.getenv('DISCORD_VOICE_ENABLED','false').lower()=='true',
+            discord_voice_mode=os.getenv('DISCORD_VOICE_MODE','legacy'),
+            openai_live_model=os.getenv('OPENAI_LIVE_MODEL','gpt-live-1'),
+            openai_live_voice=os.getenv('OPENAI_LIVE_VOICE','marin'),
+            openai_live_max_seconds=int(os.getenv('OPENAI_LIVE_MAX_SECONDS','3600')),
             discord_node_executable=os.getenv('DISCORD_NODE_EXECUTABLE','node'),
             discord_ffmpeg_executable=os.getenv('DISCORD_FFMPEG_EXECUTABLE','ffmpeg'),
             discord_max_attendance_seconds=int(os.getenv('DISCORD_MAX_ATTENDANCE_SECONDS','14400')),
             discord_bot_token=os.getenv('DISCORD_BOT_TOKEN') or None,
+            meet_bridge_enabled=os.getenv('MEET_BRIDGE_ENABLED','true').lower()=='true',
+            meet_chrome_executable=os.getenv('MEET_CHROME_EXECUTABLE') or None,
+            meet_profile_dir=Path(os.getenv('MEET_PROFILE_DIR','data/meet-profile')),
             discord_guild_id=os.getenv('DISCORD_GUILD_ID') or None,
             discord_escalation_channel_id=os.getenv('DISCORD_ESCALATION_CHANNEL_ID') or None,
             discord_owner_user_id=os.getenv('DISCORD_OWNER_USER_ID') or None,
+            discord_escalation_dm=os.getenv('DISCORD_ESCALATION_DM','false').lower()=='true',
             recall_media_base_url=(os.getenv("RECALL_MEDIA_BASE_URL") or "").rstrip("/")
             or None,
             backend_api_token=os.getenv("BACKEND_API_TOKEN") or None,

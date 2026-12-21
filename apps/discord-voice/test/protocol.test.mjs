@@ -8,3 +8,8 @@ test('strict IPC envelopes and media bounds',()=>{
  assert.throws(()=>parseCommand('x'.repeat(MAX_FRAME+1)));
  assert.throws(()=>parseCommand(JSON.stringify({protocol_version:1,type:'play',request_id:'r',session_id:'s',generation:'g',key:'k',audio_base64:'!'})));
 });
+test('text replies require a scoped question reference and bounded non-empty content',()=>{
+ const command={protocol_version:1,type:'text_reply',request_id:'r',session_id:'s',generation:'g',channel_id:'v',message_id:'m',content:'Friday.'};
+ assert.equal(parseCommand(JSON.stringify(command)).content,'Friday.');
+ for(const changes of [{content:''},{content:' '},{content:'x'.repeat(12001)},{channel_id:null},{message_id:null},{token:'secret'}])assert.throws(()=>parseCommand(JSON.stringify({...command,...changes})));
+});

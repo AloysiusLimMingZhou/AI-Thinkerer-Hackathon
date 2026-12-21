@@ -71,9 +71,16 @@ class PlaybackRouter:
     def __init__(self,repository,adapters: Mapping[str,Playback]):
         self.repository=repository
         self.adapters=dict(adapters)
+        # (session_id, session) -> adapter or None; checked before the platform
+        # default, e.g. a Meet session attended from this computer, not by Recall.
+        self.resolvers=[]
 
     def adapter(self,sid):
         session=self.repository.get_session(sid)
+        if session.purpose=='meeting':
+            for resolve in self.resolvers:
+                chosen=resolve(sid,session)
+                if chosen is not None:return chosen
         if session.purpose!='meeting' or session.platform not in self.adapters:
             raise HTTPException(409,'No playback transport for this session')
         return self.adapters[session.platform]
@@ -82,5 +89,10 @@ class PlaybackRouter:
     async def is_live(self,sid): return await self.adapter(sid).is_live(sid)
     def muted(self,sid): return self.adapter(sid).muted(sid)
     def available(self,sid): return self.adapter(sid).available(sid)
+    def supports_filler(self,sid):
+        return bool(getattr(self.adapter(sid),'filler',False))
+    async def prepare_reply(self,sid):
+        prepare=getattr(self.adapter(sid),'prepare_reply',None)
+        if prepare:await prepare(sid)
     async def mute(self,sid,muted): await self.adapter(sid).mute(sid,muted)
     async def stop(self,sid): await self.adapter(sid).stop(sid)

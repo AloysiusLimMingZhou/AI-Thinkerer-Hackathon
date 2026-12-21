@@ -31,7 +31,7 @@ function heading(session: Session): string {
   return `${session.title}, ${longDay(session.created_at)}`;
 }
 
-const NOTE = (agent: string) => `Captions by Recall. Lines marked "${agent} (answer)" come from ${agent}'s answer log.`;
+const NOTE = (session: Session) => `Captions ${session.platform === 'discord' ? 'from Discord voice transcription' : 'by Recall'}. Lines marked "${session.agent_name} (answer)" come from ${session.agent_name}'s answer log.`;
 
 function who(l: Line, agent: string): string {
   return l.agent ? `${agent} (answer)` : l.speaker;
@@ -41,9 +41,9 @@ export function renderTranscript(session: Session, lines: Line[], format: Transc
   const agent = session.agent_name;
   switch (format) {
     case "txt":
-      return [heading(session), NOTE(agent), "", ...lines.map((l) => `[${clock(l.at, true)}] ${who(l, agent)}: ${l.text}`), ""].join("\n");
+      return [heading(session), NOTE(session), "", ...lines.map((l) => `[${clock(l.at, true)}] ${who(l, agent)}: ${l.text}`), ""].join("\n");
     case "md": {
-      const out = [`# ${session.title}`, "", `${longDay(session.created_at)}. ${NOTE(agent)}`, ""];
+      const out = [`# ${session.title}`, "", `${longDay(session.created_at)}. ${NOTE(session)}`, ""];
       let prev = "";
       for (const l of lines) {
         const name = who(l, agent);

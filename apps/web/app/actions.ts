@@ -70,7 +70,8 @@ export async function sendToMeeting(prev: ActionState, form: FormData): Promise<
   const owner = field(form, "owner_name") || DEFAULT_OWNER;
   const agent = field(form, "agent_name") || DEFAULT_AGENT;
   const notes = field(form, "notes");
-  const joinAt = field(form, "when") === "later" ? field(form, "join_at") : "";
+  const fromComputer = field(form, "via") !== "recall";
+  const joinAt = !fromComputer && field(form, "when") === "later" ? field(form, "join_at") : "";
 
   const urlProblem = meetingUrlProblem(meetingUrl);
   if (urlProblem) return { error: urlProblem };
@@ -97,13 +98,36 @@ export async function sendToMeeting(prev: ActionState, form: FormData): Promise<
   }
 
   try {
-    await backend.launchBot(sessionId, { idempotency_key: `web-${sessionId}`, consent_confirmed: true, ...(joinAt ? { join_at: joinAt } : {}) });
+    if (fromComputer) await backend.meetBridgeJoin(sessionId, { guest: form.get("guest") === "yes", consent: true });
+    else await backend.launchBot(sessionId, { idempotency_key: `web-${sessionId}`, consent_confirmed: true, ...(joinAt ? { join_at: joinAt } : {}) });
   } catch (e) {
     revalidatePath("/");
     return { sessionId, error: `The meeting is saved, but ${agent} couldn't be sent yet. ${explain(e)}` };
   }
   revalidatePath("/");
   return { sessionId, ok: joinAt ? `${agent} is scheduled.` : `${agent} is on its way.` };
+}
+
+/** Send the free bot from the owner's computer: its own Chrome window asks to join. */
+export async function sendFromComputer(sessionId: string, _prev: ActionState, form: FormData): Promise<ActionState> {
+  if (form.get("consent") !== "yes") return { error: "Confirm that the host and people in the meeting know Alloy will join and transcribe." };
+  try {
+    await backend.meetBridgeJoin(sessionId, { guest: form.get("guest") === "yes", consent: true });
+  } catch (e) {
+    return { error: explain(e) };
+  }
+  revalidatePath(`/meetings/${sessionId}`);
+  return { ok: "Opening the meeting. The host needs to let it in." };
+}
+
+export async function removeFromComputer(sessionId: string, _prev: ActionState): Promise<ActionState> {
+  try {
+    await backend.meetBridgeLeave(sessionId);
+  } catch (e) {
+    return { error: explain(e) };
+  }
+  revalidatePath(`/meetings/${sessionId}`);
+  return { ok: "Left the call. Writing the minutes." };
 }
 
 export async function launchBot(sessionId: string, _prev: ActionState, form: FormData): Promise<ActionState> {

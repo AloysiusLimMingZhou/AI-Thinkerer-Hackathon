@@ -1,5 +1,5 @@
 import "server-only";
-import type { BudgetStatus, DiscordAttendanceStatus, AgentDecision, BackendEvent, Bot, ContextNote, DiscordStatus, Finalization, Health, Minutes, RecallStatus, Session, TranscriptEntry, UnansweredQuestion } from "./api-types";
+import type { BudgetStatus, MeetBridgeStatus, DiscordAttendanceStatus, AgentDecision, BackendEvent, Bot, ContextNote, DiscordStatus, Finalization, Health, Minutes, RecallStatus, Session, TranscriptEntry, UnansweredQuestion } from "./api-types";
 
 /**
  * Server-side client for the Alloy backend, per docs/BACKEND_HANDOFF.md:
@@ -96,6 +96,10 @@ export const backend = {
   discordControl: (id:string,action:'leave'|'mute'|'unmute'|'stop-speaking') => call<{ok:boolean;code?:string}>(`/sessions/${encodeURIComponent(id)}/discord-attendance/${action}`,{method:'POST'}),
   finalization: (id: string) => call<Finalization>(`/sessions/${encodeURIComponent(id)}/finalization`),
   discordStatus: () => call<DiscordStatus>("/discord/status"),
+  meetBridge: (id: string) => call<MeetBridgeStatus>(`/sessions/${encodeURIComponent(id)}/meet-bridge`),
+  meetBridgeJoin: (id: string, body: { guest: boolean; consent: true }) =>
+    call<{ ok: boolean; code: string }>(`/sessions/${encodeURIComponent(id)}/meet-bridge/join`, { method: "POST", json: body }),
+  meetBridgeLeave: (id: string) => call<{ ok: boolean; state: string }>(`/sessions/${encodeURIComponent(id)}/meet-bridge/leave`, { method: "POST" }),
   questions: (id: string) => call<UnansweredQuestion[]>(`/sessions/${encodeURIComponent(id)}/questions`),
   knowledge: (id: string) => call<{ id: string; title: string; source: string; preview: string; filename: string | null; created_at: string }[]>(`/sessions/${encodeURIComponent(id)}/knowledge`),
   addKnowledge: (id: string, body: FormData) => call<{ sources: unknown[]; duplicates: string[] }>(`/sessions/${encodeURIComponent(id)}/knowledge`, { method: "POST", body }),
