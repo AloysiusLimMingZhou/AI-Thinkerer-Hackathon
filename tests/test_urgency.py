@@ -126,6 +126,42 @@ async def test_failed_prompt_cancels_urgency_and_missing_discord_is_truthful(tmp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('text',['Yeah I think Friday works for everyone',"No, let's move on to the next item",'Yes exactly, the design team should own that'])
+async def test_ordinary_talk_is_not_an_urgency_reply(tmp_path,text):
+    h=urgency_harness(tmp_path)
+    await h.service.ingest(h.sid,h.utterance('Alloy, what is the budget?'))
+    spoken=len(h.playback.queued)
+    decision=await h.service.ingest(h.sid,h.utterance(text))
+    await h.escalations.run_once()
+    assert h.notifier.sent==[]
+    assert h.escalations.questions(h.sid)[0]['state']=='awaiting_urgency'
+    assert decision.reason not in {'urgent confirmation','not urgent'}
+    assert len(h.playback.queued)==spoken
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('text',['Yes please','Yeah','Nope','No thanks'])
+async def test_short_yes_or_no_still_answers_a_pending_prompt(tmp_path,text):
+    h=urgency_harness(tmp_path)
+    await h.service.ingest(h.sid,h.utterance('Alloy, what is the budget?'))
+    decision=await h.service.ingest(h.sid,h.utterance(text))
+    assert decision.reason in {'urgent confirmation','not urgent'}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('state',['urgency_expired','awaiting_owner','delivery_failed'])
+async def test_old_questions_ignore_later_generic_yes_and_no(tmp_path,state):
+    h=urgency_harness(tmp_path)
+    await h.service.ingest(h.sid,h.utterance('Alloy, what is the budget?'))
+    h.escalations.store.execute('UPDATE unanswered_questions SET state=?',(state,))
+    spoken=len(h.playback.queued)
+    for text in ['Yeah, sounds good','No','Yes']:
+        decision=await h.service.ingest(h.sid,h.utterance(text))
+        assert decision.action=='stay_silent'
+    assert len(h.playback.queued)==spoken
+
+
+@pytest.mark.asyncio
 async def test_it_is_urgent_without_yes_confirms(tmp_path):
     h=urgency_harness(tmp_path)
     await h.service.ingest(h.sid,h.utterance('Alloy, do you know if the marketing money has been approved'))

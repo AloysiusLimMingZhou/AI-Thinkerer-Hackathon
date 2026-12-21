@@ -7,6 +7,8 @@ from .meeting_models import MeetingUtterance
 from .budget import BudgetExceeded
 from .transcription import audio_duration
 
+MIN_SPEECH_SECONDS=0.4
+
 class DiscordAudio:
     def __init__(self,transcriber,meeting,attendance):
         self.transcriber,self.meeting,self.attendance=transcriber,meeting,attendance
@@ -38,6 +40,10 @@ class DiscordAudio:
                 if not self.valid(e):return
                 stage='audio_validation'
                 wav=decode_media(e.wav_base64,MAX_WAV);seconds=audio_duration(wav)
+                if seconds<MIN_SPEECH_SECONDS:
+                    # Coughs, clicks and breaths are too short to be speech; transcribing
+                    # them invites invented text such as "Thank you." and costs money.
+                    self.attendance.store.execute("UPDATE discord_audio_inputs SET state='skipped' WHERE id=?",(id,));return
                 self.attendance.store.execute("UPDATE discord_audio_inputs SET state='processing' WHERE id=?",(id,))
                 stage='transcription';stt_started=time.perf_counter()
                 text=await self.transcriber.transcribe(wav,session_id=e.session_id,event_id=e.event_id)

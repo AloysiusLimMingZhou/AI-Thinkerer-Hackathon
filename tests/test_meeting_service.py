@@ -127,6 +127,26 @@ async def test_human_named_alloy_is_not_self_but_explicit_self_is(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_evidence_quote_tolerates_case_spacing_and_quote_marks(tmp_path):
+    h=harness(tmp_path)
+    async def answer(session,question,history,context):
+        return BrainAnswer(kind='supported',text='Friday.',evidence=[AnswerEvidence(chunk_id=context[0].id,quote='launch  friday')])
+    h.service.brain.answer=answer
+    result=await h.service.ingest(h.sid,h.utterance())
+    assert result.action=='answer' and h.playback.queued[0].text=='Friday.'
+
+
+@pytest.mark.parametrize('text,expected',[
+    ("Alloy, how's it going?",True),("Good morning Alloy",True),("Alloy, can you hear me?",True),
+    ("Thanks Alloy",True),("Nice to meet you, Alloy",True),("What's up, Alloy?",True),("Alloy, how are you doing today?",True),
+    ("Alloy, what is the budget?",False),("Alloy, how is the launch going?",False),
+])
+def test_common_small_talk_is_social(text,expected):
+    from meeting_agent.meeting_service import social_request
+    assert social_request(text,'Alloy') is expected
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('text',['All right, thank you so much, Alloy.','Thanks, Alloy!','Okay, thank you, Alloy.','Thanks so much, Alloy.','Thank you for your help, Alloy.','Sounds good, Alloy.','Understood, Alloy.'])
 async def test_acknowledgements_do_not_need_knowledge_or_model(tmp_path,text):
     h=harness(tmp_path,knowledge=False)

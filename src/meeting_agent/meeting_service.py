@@ -83,7 +83,7 @@ def conversational_reply(text,name):
 def social_request(text,name):
     text=social_text(text,name)
     if conversational_reply(text,name): return True
-    return bool(re.fullmatch(r'(?:hi|hey|hello|thanks|thank you|hi how are you|how are you|who are you|what is your name|got it|okay|ok)',text))
+    return bool(re.fullmatch(r'(?:hi|hey|hello|thanks|thank you|hi how are you|how are you|who are you|what is your name|got it|okay|ok|(?:nice|good) to meet you(?: too)?)',text))
 
 
 def _comparable(text):

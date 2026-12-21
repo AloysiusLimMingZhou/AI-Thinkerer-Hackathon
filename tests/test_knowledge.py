@@ -47,3 +47,14 @@ def test_docx_archive_expansion_limit_checked_before_xml():
     body[central+24:central+28]=(51*1024*1024).to_bytes(4,'little')
     with pytest.raises(ValueError,match='expanded'):
         extract_document('large.docx',bytes(body))
+
+
+def test_search_matches_simple_word_forms(tmp_path):
+    repo=SQLiteRepository(tmp_path/'forms.db')
+    sid=repo.create_session(SessionCreate(title='Plan',owner_name='Aloy')).id
+    repo.add_context(sid,[ContextNoteCreate(title='Plan',content='The deadline is Friday. Testing starts after the designers sign off.')])
+    knowledge=KnowledgeService(repo)
+    assert knowledge.search(sid,'What are the deadlines?')
+    assert knowledge.search(sid,'When do we test it?')
+    assert knowledge.search(sid,'Has the design been signed?')
+    assert knowledge.search(sid,'What is the cafeteria schedule?') == []

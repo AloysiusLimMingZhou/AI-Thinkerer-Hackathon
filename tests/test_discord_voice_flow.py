@@ -255,3 +255,16 @@ async def test_budget_stop_attempts_leave_and_reaps_uncertain_worker(tmp_path,le
     assert h.minutes.status(h.sid)['state']=='pending_budget'
     assert len(h.voice.calls)==count
     await h.audio.close()
+
+
+@pytest.mark.asyncio
+async def test_tiny_clips_are_ignored_without_paid_transcription(tmp_path):
+    h=await flow(tmp_path);count=len(h.transcriber.calls)
+    stream=io.BytesIO()
+    with wave.open(stream,'wb') as f:f.setparams((1,2,16000,0,'NONE','not compressed'));f.writeframes(b'\0'*int(0.2*16000*2))
+    assert await h.audio.submit(h.event('cough',wav_base64=base64.b64encode(stream.getvalue()).decode()))
+    await h.audio.drain()
+    assert len(h.transcriber.calls)==count
+    assert not [e for e in h.repo.get_events(h.sid) if e['type']=='discord.audio_gap']
+    assert h.ctl.store.one("SELECT state FROM discord_audio_inputs WHERE id=?",(h.sid+':cough',))['state']=='skipped'
+    await h.audio.close()

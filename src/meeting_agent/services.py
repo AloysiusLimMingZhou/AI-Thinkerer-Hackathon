@@ -10,7 +10,7 @@ from typing import Protocol
 from openai import AsyncOpenAI
 
 from .config import Settings
-from .meeting_models import BrainAnswer
+from .meeting_models import BrainAnswer, UNKNOWN_ANSWER
 from .knowledge import KnowledgeChunk
 from .models import Citation, ContextNoteView, SessionView, TranscriptEntry
 
@@ -87,6 +87,23 @@ def should_answer(
     return True, "directly addressed delegate"
 
 
+# A follow-up without the wake name must look like a question or a correction.
+FOLLOW_UP = re.compile(
+    r"\?\W*$"
+    r"|^(?:(?:and|so|ok|okay|also|but|then|right|well)[\s,]+)*"
+    r"(?:what|when|where|who|whom|whose|why|how|which|can|could|would|will|is|are|"
+    r"was|were|do|does|did|should|shall|may|tell|explain|give|any)\b"
+    r"|\b(?:by the way|actually|i mean|correction|that's wrong|not quite)\b"
+)
+
+
+def _quick_reply(text, agent_name):
+    # Imported here: meeting_service imports this module.
+    from .meeting_service import conversational_reply
+
+    return conversational_reply(text, agent_name) is not None
+
+
 def conversation_gate(
     text, *, speaker, session, transcript, qa_log, force_answer=False, participant_id=None
 ):
@@ -142,6 +159,15 @@ def _conversation_gate(
         ).total_seconds()
         <= 25
         and str(qa_log[-1]["question"]).endswith(previous.text)
+        # After "Is this urgent?" only a yes/no is expected; that is handled earlier.
+        and str(qa_log[-1].get("answer", "")) != UNKNOWN_ANSWER
+        # Keep the floor only for speech that is plausibly still aimed at the
+        # delegate: a question or correction, or a quick reply to it such as
+        # "thank you" or "got it". Other chatter ("yeah, Friday works") is not.
+        and (
+            bool(FOLLOW_UP.search(" ".join(text.casefold().replace("’", "'").split())))
+            or _quick_reply(text, session.agent_name)
+        )
     )
     # Don't carry the floor into speech clearly addressed to another participant.
     other_address = re.match(r"^(?:hey|hi|hello)\s+(\w+)", text.casefold())
